@@ -120,7 +120,7 @@ fun MainScreen(
                 .fillMaxSize()
                 .statusBarsPadding(),
         ) {
-            TopBar(selectedTab = selectedTab, uiState = uiState)
+            TopBar(selectedTab = selectedTab)
 
             when (selectedTab) {
                 0 -> HomeTab(
@@ -163,35 +163,21 @@ fun MainScreen(
 }
 
 @Composable
-private fun TopBar(selectedTab: Int, uiState: AgentUiState) {
+private fun TopBar(selectedTab: Int) {
     val title = when (selectedTab) {
         0 -> "Skydive"
         1 -> "Models"
         else -> "Settings"
     }
-    Row(
+    Text(
+        text = title,
+        style = MaterialTheme.typography.headlineMedium,
+        fontWeight = FontWeight.Bold,
+        color = MaterialTheme.colorScheme.onBackground,
         modifier = Modifier
             .fillMaxWidth()
             .padding(horizontal = 20.dp, vertical = 16.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = title,
-            style = MaterialTheme.typography.headlineMedium,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onBackground,
-        )
-        val (label, container, content) = when (uiState.status) {
-            AgentStatus.LISTENING -> Triple("Live", MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
-            AgentStatus.THINKING_NPU -> Triple("Thinking", MaterialTheme.colorScheme.tertiaryContainer, MaterialTheme.colorScheme.onTertiaryContainer)
-            AgentStatus.FAST_PATH -> Triple("Acting", MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer)
-            AgentStatus.COUNTDOWN -> Triple("Confirm", MaterialTheme.colorScheme.primaryContainer, MaterialTheme.colorScheme.onPrimaryContainer)
-            AgentStatus.BLOCKED -> Triple("Blocked", MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
-            else -> Triple("Offline", MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        StatusBadge(label = label, containerColor = container, contentColor = content)
-    }
+    )
 }
 
 @Composable
