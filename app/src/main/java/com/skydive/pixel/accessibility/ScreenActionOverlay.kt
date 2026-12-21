@@ -58,7 +58,9 @@ class ScreenActionOverlay(
     fun showTap(x: Float, y: Float, bounds: RectF? = null) {
         handler.post {
             val view = canvasView ?: return@post
-            view.setEffect(Effect.Tap(x, y, bounds))
+            val (fromX, fromY) = view.lastCursorPosition()
+            view.setEffect(Effect.Tap(fromX, fromY, x, y, bounds))
+            view.updateCursorPosition(x, y)
             startAnim(view, durationMs = 460L)
         }
     }
@@ -67,6 +69,7 @@ class ScreenActionOverlay(
         handler.post {
             val view = canvasView ?: return@post
             view.setEffect(Effect.Swipe(startX, startY, endX, endY))
+            view.updateCursorPosition(endX, endY)
             startAnim(view, durationMs = 480L)
         }
     }
@@ -125,7 +128,13 @@ class ScreenActionOverlay(
     }
 
     private sealed class Effect {
-        data class Tap(val x: Float, val y: Float, val bounds: RectF?) : Effect()
+        data class Tap(
+            val fromX: Float,
+            val fromY: Float,
+            val x: Float,
+            val y: Float,
+            val bounds: RectF?,
+        ) : Effect()
         data class Swipe(val sx: Float, val sy: Float, val ex: Float, val ey: Float) : Effect()
         data class Blocked(val bounds: RectF?, val x: Float, val y: Float) : Effect()
     }
@@ -133,6 +142,19 @@ class ScreenActionOverlay(
     private class ActionCanvasView(context: Context) : View(context) {
         private var effect: Effect? = null
         var progress: Float = 0f
+        private var lastX: Float = -1f
+        private var lastY: Float = -1f
+
+        fun lastCursorPosition(): Pair<Float, Float> {
+            val fallbackX = resources.displayMetrics.widthPixels * 0.5f
+            val fallbackY = resources.displayMetrics.heightPixels * 0.5f
+            return if (lastX >= 0f && lastY >= 0f) lastX to lastY else fallbackX to fallbackY
+        }
+
+        fun updateCursorPosition(x: Float, y: Float) {
+            lastX = x
+            lastY = y
+        }
 
         private val accentColor: Int = try {
             context.getColor(android.R.color.system_accent1_200)
@@ -175,19 +197,33 @@ class ScreenActionOverlay(
 
             when (e) {
                 is Effect.Tap -> {
-                    if (e.bounds != null) {
-                        val r = dp(14f)
-                        fillPaint.color = withAlpha(accentColor, (fade * 52).toInt())
-                        boxStrokePaint.color = withAlpha(accentColor, (fade * 210).toInt())
-                        canvas.drawRoundRect(e.bounds, r, r, fillPaint)
-                        canvas.drawRoundRect(e.bounds, r, r, boxStrokePaint)
-                    }
-                    val radius = dp(12f) + dp(40f) * progress
-                    ringPaint.color = withAlpha(accentColor, (fade * 235).toInt())
-                    canvas.drawCircle(e.x, e.y, radius, ringPaint)
+                    val glideEnd = 0.35f
+                    if (progress <= glideEnd) {
+                        val t = (progress / glideEnd).coerceIn(0f, 1f)
+                        val eased = 1f - (1f - t) * (1f - t)
+                        val cx = e.fromX + (e.x - e.fromX) * eased
+                        val cy = e.fromY + (e.y - e.fromY) * eased
+                        fillPaint.color = withAlpha(accentColor, 72)
+                        canvas.drawCircle(cx, cy, dp(16f), fillPaint)
+                        fillPaint.color = withAlpha(accentColor, 245)
+                        canvas.drawCircle(cx, cy, dp(7f), fillPaint)
+                    } else {
+                        val ringT = ((progress - glideEnd) / (1f - glideEnd)).coerceIn(0f, 1f)
+                        val ringFade = (1f - ringT).coerceIn(0f, 1f)
+                        if (e.bounds != null) {
+                            val r = dp(14f)
+                            fillPaint.color = withAlpha(accentColor, (ringFade * 52).toInt())
+                            boxStrokePaint.color = withAlpha(accentColor, (ringFade * 210).toInt())
+                            canvas.drawRoundRect(e.bounds, r, r, fillPaint)
+                            canvas.drawRoundRect(e.bounds, r, r, boxStrokePaint)
+                        }
+                        val radius = dp(10f) + dp(40f) * ringT
+                        ringPaint.color = withAlpha(accentColor, (ringFade * 235).toInt())
+                        canvas.drawCircle(e.x, e.y, radius, ringPaint)
 
-                    fillPaint.color = withAlpha(accentColor, (fade * 255).toInt())
-                    canvas.drawCircle(e.x, e.y, dp(6f) * (1f - progress * 0.4f), fillPaint)
+                        fillPaint.color = withAlpha(accentColor, (ringFade * 255).toInt())
+                        canvas.drawCircle(e.x, e.y, dp(6f) * (1f - ringT * 0.4f), fillPaint)
+                    }
                 }
 
                 is Effect.Swipe -> {

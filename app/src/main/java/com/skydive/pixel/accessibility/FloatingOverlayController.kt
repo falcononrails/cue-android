@@ -32,9 +32,14 @@ class FloatingOverlayController(
     private val windowManager: WindowManager,
     private val onMicTap: () -> Unit,
     private val onStopTap: () -> Unit,
+    private val onDismissAnswer: () -> Unit = {},
 ) {
     private val handler = Handler(Looper.getMainLooper())
-    private var rootView: View? = null
+    private var rootView: LinearLayout? = null
+    private var pillContainer: LinearLayout? = null
+    private var answerCard: LinearLayout? = null
+    private var answerQuestionView: TextView? = null
+    private var answerBodyView: TextView? = null
     private var layoutParams: WindowManager.LayoutParams? = null
 
     private var statusDot: View? = null
@@ -54,12 +59,24 @@ class FloatingOverlayController(
                 return@post
             }
 
+            val wrapper = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
+
             val container = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(14), dp(8), dp(14), dp(8))
                 background = roundedBg(pillBgColor(), strokeColor(accentColor()), 28f)
                 elevation = dp(10).toFloat()
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                }
             }
+            pillContainer = container
 
             val mainRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -131,6 +148,47 @@ class FloatingOverlayController(
             }
             progressBar = progress
             container.addView(progress)
+            wrapper.addView(container)
+
+            val card = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(16), dp(12), dp(16), dp(12))
+                background = roundedBg(pillBgColor(), strokeColor(accentColor()), 22f)
+                elevation = dp(10).toFloat()
+                visibility = View.GONE
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply {
+                    topMargin = dp(8)
+                    gravity = Gravity.CENTER_HORIZONTAL
+                }
+                setOnClickListener { onDismissAnswer() }
+            }
+            val qView = TextView(context).apply {
+                setTextColor(Color.parseColor("#B8C0CC"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                maxLines = 2
+                ellipsize = TextUtils.TruncateAt.END
+                visibility = View.GONE
+            }
+            val bodyView = TextView(context).apply {
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                maxLines = 5
+                ellipsize = TextUtils.TruncateAt.END
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(2) }
+            }
+            card.addView(qView)
+            card.addView(bodyView)
+            answerCard = card
+            answerQuestionView = qView
+            answerBodyView = bodyView
+            wrapper.addView(card)
 
             val params = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.WRAP_CONTENT,
@@ -168,7 +226,7 @@ class FloatingOverlayController(
                             params.x = startX + dx.toInt()
                             params.y = (startY + dy.toInt()).coerceAtLeast(dp(6))
                             try {
-                                windowManager.updateViewLayout(container, params)
+                                windowManager.updateViewLayout(wrapper, params)
                             } catch (_: Exception) {
                             }
                         }
@@ -183,8 +241,8 @@ class FloatingOverlayController(
             }
 
             try {
-                windowManager.addView(container, params)
-                rootView = container
+                windowManager.addView(wrapper, params)
+                rootView = wrapper
                 layoutParams = params
                 isVisible = true
             } catch (_: Exception) {
@@ -211,7 +269,8 @@ class FloatingOverlayController(
 
     fun render(state: AgentUiState) {
         handler.post {
-            val container = rootView as? LinearLayout ?: return@post
+            val wrapper = rootView ?: return@post
+            val container = pillContainer ?: return@post
             val params = layoutParams ?: return@post
 
             val accent = accentColor()
@@ -268,12 +327,32 @@ class FloatingOverlayController(
                 progressBar?.visibility = View.GONE
             }
 
+            val showAnswerCard = state.activeAnswer.isNotBlank() || state.status == AgentStatus.BLOCKED
+            val cardStroke = if (state.status == AgentStatus.BLOCKED) liveRed else accent
+            answerCard?.apply {
+                if (showAnswerCard) {
+                    background = roundedBg(pillBgColor(), strokeColor(cardStroke), 22f)
+                    val qText = state.transcript.trim()
+                    answerQuestionView?.text = qText
+                    answerQuestionView?.visibility = if (qText.isNotBlank()) View.VISIBLE else View.GONE
+                    answerBodyView?.text = state.activeAnswer.ifBlank { state.statusMessage }
+                    visibility = View.VISIBLE
+                } else {
+                    visibility = View.GONE
+                }
+            }
+
             val maxPillWidth = (context.resources.displayMetrics.widthPixels * 0.78f).toInt()
-            val desiredWidth = if (subtitle.length > 28) maxPillWidth else WindowManager.LayoutParams.WRAP_CONTENT
+            val maxCardWidth = (context.resources.displayMetrics.widthPixels * 0.86f).toInt()
+            val desiredWidth = when {
+                showAnswerCard -> maxCardWidth
+                subtitle.length > 28 -> maxPillWidth
+                else -> WindowManager.LayoutParams.WRAP_CONTENT
+            }
             if (params.width != desiredWidth) {
                 params.width = desiredWidth
                 try {
-                    windowManager.updateViewLayout(container, params)
+                    windowManager.updateViewLayout(wrapper, params)
                 } catch (_: Exception) {
                 }
             }
@@ -289,6 +368,10 @@ class FloatingOverlayController(
                 }
             }
             rootView = null
+            pillContainer = null
+            answerCard = null
+            answerQuestionView = null
+            answerBodyView = null
             layoutParams = null
             isVisible = false
         }

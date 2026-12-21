@@ -6,6 +6,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -20,6 +21,8 @@ import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -48,6 +51,7 @@ class ModelDownloadManager(private val context: Context) {
 
     private val runningJobs = ConcurrentHashMap<String, Job>()
     private val activeCalls = ConcurrentHashMap<String, Call>()
+    private val cancelledIds = ConcurrentHashMap.newKeySet<String>()
 
     fun isDownloading(modelId: String): Boolean = runningJobs[modelId]?.isActive == true
 
@@ -56,6 +60,7 @@ class ModelDownloadManager(private val context: Context) {
     }
 
     fun cancel(modelId: String) {
+        cancelledIds.add(modelId)
         activeCalls.remove(modelId)?.cancel()
         runningJobs.remove(modelId)?.cancel()
         _activeDownloads.update { it - modelId }
@@ -78,10 +83,12 @@ class ModelDownloadManager(private val context: Context) {
         val archiveFile = File(baseDir, spec.filename)
         val partFile = File(baseDir, "${spec.filename}.part")
 
+        cancelledIds.remove(spec.id)
         _activeDownloads.update {
             it + (spec.id to DownloadProgress(spec.id, 0L, spec.sizeMb * 1024L * 1024L))
         }
 
+        var activeCall: Call? = null
         try {
             val request = Request.Builder()
                 .url(spec.downloadUrl)
@@ -89,6 +96,7 @@ class ModelDownloadManager(private val context: Context) {
                 .build()
 
             val call = client.newCall(request)
+            activeCall = call
             activeCalls[spec.id] = call
             call.execute().use { response ->
                 if (!response.isSuccessful) {
@@ -139,22 +147,36 @@ class ModelDownloadManager(private val context: Context) {
             }
 
             _activeDownloads.update { it - spec.id }
+            cancelledIds.remove(spec.id)
             activeCalls.remove(spec.id)
             runningJobs.remove(spec.id)
             Result.success(finalTarget)
         } catch (ce: CancellationException) {
             if (partFile.exists()) partFile.delete()
             _activeDownloads.update { it - spec.id }
+            cancelledIds.remove(spec.id)
             activeCalls.remove(spec.id)
             runningJobs.remove(spec.id)
             throw ce
         } catch (e: Exception) {
             if (partFile.exists()) partFile.delete()
-            _activeDownloads.update {
-                it + (spec.id to DownloadProgress(spec.id, error = e.message ?: "Download failed"))
-            }
+            val wasCancelled = cancelledIds.remove(spec.id) ||
+                !currentCoroutineContext().isActive ||
+                activeCall?.isCanceled() == true
             activeCalls.remove(spec.id)
             runningJobs.remove(spec.id)
+            if (wasCancelled) {
+                _activeDownloads.update { it - spec.id }
+                return@withContext Result.failure(CancellationException("Cancelled"))
+            }
+            val friendlyError = when (e) {
+                is UnknownHostException -> "No internet connection"
+                is SocketTimeoutException -> "Connection timed out"
+                else -> "Download failed"
+            }
+            _activeDownloads.update {
+                it + (spec.id to DownloadProgress(spec.id, error = friendlyError))
+            }
             Result.failure(e)
         }
     }

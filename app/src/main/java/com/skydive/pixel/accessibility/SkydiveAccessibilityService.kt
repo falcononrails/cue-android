@@ -26,6 +26,7 @@ import kotlin.coroutines.resume
 class SkydiveAccessibilityService : AccessibilityService() {
 
     private var overlay: FloatingOverlayController? = null
+    private var edgeMicHandle: EdgeMicHandle? = null
     private var actionOverlay: ScreenActionOverlay? = null
 
     override fun onServiceConnected() {
@@ -37,17 +38,27 @@ class SkydiveAccessibilityService : AccessibilityService() {
         actionOverlay = ScreenActionOverlay(this, wm).also { it.attach() }
 
         val orchestrator = AgentOrchestrator.getInstance(applicationContext)
+        val initialState = orchestrator.uiState.value
         overlay = FloatingOverlayController(
             context = this,
             windowManager = wm,
             onMicTap = { orchestrator.toggleVoiceCapture() },
             onStopTap = { orchestrator.stopNow("Stopped") },
+            onDismissAnswer = { orchestrator.clearAnswer() },
         ).also {
-            val state = orchestrator.uiState.value
-            if (state.overlayVisible) {
+            if (initialState.overlayVisible) {
                 it.show()
-                it.render(state)
+                it.render(initialState)
             }
+        }
+        edgeMicHandle = EdgeMicHandle(
+            context = this,
+            windowManager = wm,
+            onMicTap = { orchestrator.toggleVoiceCapture() },
+        ).also {
+            it.setUserVisible(initialState.overlayVisible)
+            it.attach()
+            it.render(initialState)
         }
     }
 
@@ -62,6 +73,8 @@ class SkydiveAccessibilityService : AccessibilityService() {
     override fun onDestroy() {
         actionOverlay?.remove()
         actionOverlay = null
+        edgeMicHandle?.remove()
+        edgeMicHandle = null
         overlay?.remove()
         overlay = null
         instanceRef.compareAndSet(this, null)
@@ -71,10 +84,12 @@ class SkydiveAccessibilityService : AccessibilityService() {
 
     fun updateOverlayState(state: AgentUiState) {
         overlay?.render(state)
+        edgeMicHandle?.render(state)
     }
 
     fun setOverlayVisible(visible: Boolean) {
         overlay?.setUserVisible(visible)
+        edgeMicHandle?.setUserVisible(visible)
     }
 
     fun screenSize(): Pair<Int, Int> {
@@ -95,6 +110,7 @@ class SkydiveAccessibilityService : AccessibilityService() {
     suspend fun captureScreenshotBitmap(): Bitmap? {
         actionOverlay?.clearImmediately()
         overlay?.hideTemporarily(true)
+        edgeMicHandle?.hideTemporarily(true)
         delay(45L)
         return try {
             suspendCancellableCoroutine { cont ->
@@ -123,6 +139,7 @@ class SkydiveAccessibilityService : AccessibilityService() {
             }
         } finally {
             overlay?.hideTemporarily(false)
+            edgeMicHandle?.hideTemporarily(false)
         }
     }
 

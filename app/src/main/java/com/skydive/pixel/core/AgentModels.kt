@@ -85,6 +85,8 @@ enum class ScrollDirection { UP, DOWN, LEFT, RIGHT }
 
 enum class NavigateTarget { HOME, BACK, RECENTS, NOTIFICATIONS, QUICK_SETTINGS }
 
+enum class SystemQueryKind { ANDROID_VERSION, BATTERY, TIME, DATE }
+
 sealed class AgentAction {
     data class TapNode(val nodeId: Int, val label: String = "") : AgentAction()
     data class TapCoordinate(val normX: Int, val normY: Int, val reason: String = "") : AgentAction()
@@ -92,6 +94,7 @@ sealed class AgentAction {
     data class Scroll(val direction: ScrollDirection) : AgentAction()
     data class Navigate(val target: NavigateTarget) : AgentAction()
     data class LaunchApp(val appName: String, val packageName: String = "") : AgentAction()
+    data class SystemQuery(val kind: SystemQueryKind) : AgentAction()
     data class Answer(val text: String) : AgentAction()
     data class Wait(val ms: Long = 500L) : AgentAction()
     data class Done(val summary: String) : AgentAction()

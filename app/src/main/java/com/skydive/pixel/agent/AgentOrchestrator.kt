@@ -181,6 +181,15 @@ class AgentOrchestrator private constructor(private val context: Context) {
         SkydiveAccessibilityService.getInstance()?.setOverlayVisible(visible)
     }
 
+    fun clearAnswer() {
+        _uiState.update {
+            it.copy(
+                activeAnswer = "",
+                status = if (it.status == AgentStatus.BLOCKED) AgentStatus.IDLE else it.status,
+            )
+        }
+    }
+
     fun setAutoSpeak(enabled: Boolean) {
         _uiState.update { it.copy(autoSpeak = enabled) }
         prefs.edit().putBoolean(KEY_AUTO_SPEAK, enabled).apply()
@@ -319,6 +328,28 @@ class AgentOrchestrator private constructor(private val context: Context) {
         val apps = appIndex.getApps()
 
         val routed = FastPathRouter.route(transcript, snapshot, apps)
+        if (routed is AgentAction.SystemQuery) {
+            val answer = DeviceInfoHelper.resolve(context, routed.kind)
+            val elapsed = System.currentTimeMillis() - startMs
+            Log.i("SkydivePixel", "SystemQuery '${routed.kind}' in ${elapsed}ms -> $answer")
+            _uiState.update {
+                it.copy(
+                    status = if (it.autoSpeak) AgentStatus.SPEAKING else AgentStatus.IDLE,
+                    activeAnswer = answer,
+                    lastActionTitle = answer,
+                    lastActionMeta = "instant · $elapsed ms",
+                    statusMessage = answer,
+                )
+            }
+            logStep(transcript, ExecutionRoute.FAST_PATH, answer, elapsed, sttLatencyMs, "instant")
+            if (_uiState.value.autoSpeak) {
+                tts.speakAndAwait(answer)
+                if (_uiState.value.status == AgentStatus.SPEAKING) {
+                    _uiState.update { it.copy(status = AgentStatus.IDLE) }
+                }
+            }
+            return
+        }
         if (routed !is AgentAction.EscalateToVision) {
             when (
                 executeWithSafety(
@@ -667,6 +698,12 @@ class AgentOrchestrator private constructor(private val context: Context) {
         is AgentAction.Scroll -> "Scrolled ${action.direction.name.lowercase()}"
         is AgentAction.Navigate -> "Went ${action.target.name.lowercase()}"
         is AgentAction.LaunchApp -> "Opened ${action.appName}"
+        is AgentAction.SystemQuery -> when (action.kind) {
+            com.skydive.pixel.core.SystemQueryKind.ANDROID_VERSION -> "Checked Android version"
+            com.skydive.pixel.core.SystemQueryKind.BATTERY -> "Checked battery"
+            com.skydive.pixel.core.SystemQueryKind.TIME -> "Checked time"
+            com.skydive.pixel.core.SystemQueryKind.DATE -> "Checked date"
+        }
         is AgentAction.Answer -> action.text
         is AgentAction.Done -> action.summary
         is AgentAction.Wait -> "Waited ${action.ms}ms"

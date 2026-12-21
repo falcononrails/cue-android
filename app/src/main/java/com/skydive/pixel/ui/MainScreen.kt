@@ -31,6 +31,8 @@ import androidx.compose.material.icons.rounded.Contrast
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Mic
@@ -56,6 +58,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -462,8 +465,20 @@ private fun ModelsTab(
     onDeleteModel: (ModelSpec) -> Unit,
     onActivateModel: (ModelSpec) -> Unit,
 ) {
-    val vlmModels = ModelCatalog.visibleVlmModels
-    val sttModels = ModelCatalog.visibleSttModels
+    val primaryVlmIds = remember { setOf(ModelCatalog.ID_GEMMA4_E2B_G6) }
+    val primarySttIds = remember { setOf(ModelCatalog.ID_PARAKEET_V3) }
+    val vlmModels = remember { ModelCatalog.visibleVlmModels.filter { it.id in primaryVlmIds } }
+    val sttModels = remember { ModelCatalog.visibleSttModels.filter { it.id in primarySttIds } }
+    val otherModels = remember {
+        (ModelCatalog.visibleVlmModels + ModelCatalog.visibleSttModels)
+            .filter { it.id !in primaryVlmIds && it.id !in primarySttIds }
+    }
+    val hasOtherInstalledOrActive = otherModels.any { spec ->
+        spec.id in installedModelIds || (downloads[spec.id] != null && downloads[spec.id]?.error == null)
+    }
+    var otherExpanded by remember(hasOtherInstalledOrActive) {
+        mutableStateOf(hasOtherInstalledOrActive)
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -502,6 +517,61 @@ private fun ModelsTab(
                 onCancel = { onCancelDownload(spec.id) },
                 onDelete = { onDeleteModel(spec) },
             )
+        }
+
+        if (otherModels.isNotEmpty()) {
+            item { Spacer(Modifier.height(10.dp)) }
+            item {
+                ConnectedCardItem(
+                    index = 0,
+                    count = if (otherExpanded) otherModels.size + 1 else 1,
+                    onClick = { otherExpanded = !otherExpanded },
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Other models",
+                                style = MaterialTheme.typography.bodyLarge,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "Optional alternates",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        Icon(
+                            imageVector = if (otherExpanded) Icons.Rounded.KeyboardArrowUp else Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = if (otherExpanded) "Collapse" else "Expand",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+            if (otherExpanded) {
+                itemsIndexed(otherModels) { index, spec ->
+                    ModelRow(
+                        index = index + 1,
+                        count = otherModels.size + 1,
+                        spec = spec,
+                        installed = spec.id in installedModelIds,
+                        active = (spec.id == uiState.activeVlmModelId || spec.id == uiState.activeSttModelId) && spec.id in installedModelIds,
+                        loading = spec.id == uiState.activeVlmModelId && uiState.vlmLoading,
+                        progress = downloads[spec.id],
+                        onTap = { if (spec.id in installedModelIds) onActivateModel(spec) },
+                        onDownload = { onDownloadModel(spec) },
+                        onCancel = { onCancelDownload(spec.id) },
+                        onDelete = { onDeleteModel(spec) },
+                    )
+                }
+            }
         }
     }
 }

@@ -57,7 +57,10 @@ object FastPathRouter {
             return AgentAction.Stop
         }
 
-        // 2. Visual Q&A -> go straight to Gemma 4 Vision on Tensor G6 NPU
+        // 2. Instant on-device system queries (no model needed)
+        matchSystemQuery(norm)?.let { return it }
+
+        // 3. Visual Q&A -> go straight to Gemma 4 Vision on Tensor G6 NPU
         if (isVisualQuestion(cleaned, norm)) {
             return AgentAction.EscalateToVision("Visual question requires Gemma 4 Vision")
         }
@@ -71,10 +74,13 @@ object FastPathRouter {
         // 5. Type / search
         matchTypeOrSearch(cleaned, norm, snapshot)?.let { return it }
 
-        // 6. "open X" / "launch X" / "start X" / "ouvre X"
+        // 6. "open X" / "show me X" / "launch X" / "start X" / "ouvre X"
         val openTarget = extractPrefixedTarget(
             cleaned = cleaned,
-            prefixes = listOf("open the ", "open ", "launch ", "start ", "go to ", "ouvre le ", "ouvre la ", "ouvre les ", "ouvre l'", "ouvre "),
+            prefixes = listOf(
+                "open the ", "open ", "show me the ", "show me ", "show the ", "show ",
+                "launch ", "start ", "go to ", "ouvre le ", "ouvre la ", "ouvre les ", "ouvre l'", "ouvre ",
+            ),
         )
         if (openTarget != null) {
             // Check visible screen nodes FIRST so "open photos" on a restaurant page taps the Photos tab!
@@ -150,12 +156,53 @@ object FastPathRouter {
         if (visionQuestionPrefixes.any { norm.startsWith(it) }) return true
         // Allow "open photos" / "tap photos" to hit fast path — only treat vision keywords as Q&A
         // when the user isn't giving a direct tap/open/scroll command.
-        val isDirectTapOrOpen = norm.startsWith("open ") || norm.startsWith("tap ") ||
-            norm.startsWith("click ") || norm.startsWith("ouvre ") || norm.startsWith("clique ")
+        val isDirectTapOrOpen = norm.startsWith("open ") || norm.startsWith("show ") ||
+            norm.startsWith("tap ") || norm.startsWith("click ") ||
+            norm.startsWith("ouvre ") || norm.startsWith("clique ")
         if (!isDirectTapOrOpen && visionKeywords.any { norm.contains(it) }) {
             return true
         }
         return false
+    }
+
+    private fun matchSystemQuery(norm: String): AgentAction.SystemQuery? {
+        val isOpenOrTap = norm.startsWith("open ") || norm.startsWith("tap ") ||
+            norm.startsWith("click ") || norm.startsWith("ouvre ") || norm.startsWith("clique ")
+        if (isOpenOrTap) return null
+
+        val androidPhrases = listOf(
+            "android version", "version android", "version d'android",
+            "what android", "which android", "os version",
+        )
+        if (androidPhrases.any { norm.contains(it) }) {
+            return AgentAction.SystemQuery(SystemQueryKind.ANDROID_VERSION)
+        }
+
+        val batteryPhrases = listOf(
+            "battery level", "battery percentage", "battery percent",
+            "how much battery", "my battery", "the battery",
+            "niveau de batterie", "pourcentage de batterie", "combien de batterie",
+        )
+        if (norm == "battery" || norm == "batterie" || batteryPhrases.any { norm.contains(it) }) {
+            return AgentAction.SystemQuery(SystemQueryKind.BATTERY)
+        }
+
+        val timePhrases = listOf(
+            "what time", "current time", "time is it", "quelle heure", "l'heure",
+        )
+        if (timePhrases.any { norm.contains(it) }) {
+            return AgentAction.SystemQuery(SystemQueryKind.TIME)
+        }
+
+        val datePhrases = listOf(
+            "what's the date", "whats the date", "what is the date", "what date",
+            "what day is it", "today's date", "todays date", "quelle date", "quel jour",
+        )
+        if (datePhrases.any { norm.contains(it) }) {
+            return AgentAction.SystemQuery(SystemQueryKind.DATE)
+        }
+
+        return null
     }
 
     private fun matchNavigation(norm: String): AgentAction? = when (norm) {

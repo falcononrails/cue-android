@@ -122,4 +122,35 @@ class FastPathRouterTest {
         assertTrue(FastPathRouter.isMultiStepGoal("open maps and search for ramen"))
         assertTrue(!FastPathRouter.isMultiStepGoal("open google photos"))
     }
+
+    @Test
+    fun `show me the photos taps visible photos tab`() {
+        val action = FastPathRouter.route("Show me the photos", restaurantSnapshot, apps)
+        assertTrue(action is AgentAction.TapNode)
+        assertEquals(4, (action as AgentAction.TapNode).nodeId)
+    }
+
+    @Test
+    fun `system info questions route to instant system query`() {
+        assertEquals(
+            AgentAction.SystemQuery(SystemQueryKind.ANDROID_VERSION),
+            FastPathRouter.route("What Android version is this?", restaurantSnapshot, apps),
+        )
+        assertEquals(
+            AgentAction.SystemQuery(SystemQueryKind.BATTERY),
+            FastPathRouter.route("What's my battery level?", restaurantSnapshot, apps),
+        )
+        assertEquals(
+            AgentAction.SystemQuery(SystemQueryKind.BATTERY),
+            FastPathRouter.route("What's my battery?", restaurantSnapshot, apps),
+        )
+        assertEquals(
+            AgentAction.SystemQuery(SystemQueryKind.TIME),
+            FastPathRouter.route("What time is it?", restaurantSnapshot, apps),
+        )
+        assertEquals(
+            AgentAction.SystemQuery(SystemQueryKind.DATE),
+            FastPathRouter.route("What's the date today?", restaurantSnapshot, apps),
+        )
+    }
 }
