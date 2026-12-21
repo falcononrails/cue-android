@@ -59,7 +59,7 @@ object SafetyGuard {
 
     private val paymentPhrases = listOf(
         // English
-        "pay now", "pay with", "google pay", "gpay", "apple pay", "samsung pay",
+        "pay now", "pay with", "google pay", "google wallet", "gpay", "apple pay", "samsung pay",
         "buy now", "complete purchase", "confirm purchase", "confirm payment",
         "place order", "place your order", "complete order", "confirm order",
         "submit order", "checkout", "check out", "proceed to checkout",
@@ -76,7 +76,7 @@ object SafetyGuard {
     )
 
     private val singleWordPaymentTokens = setOf(
-        "pay", "buy", "purchase", "checkout", "subscribe", "donate", "transfer",
+        "pay", "buy", "purchase", "checkout", "subscribe", "donate", "transfer", "wallet",
         "payer", "acheter", "commander", "virement",
     )
 

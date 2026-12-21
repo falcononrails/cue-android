@@ -153,8 +153,8 @@ class LocalSpeechEngine(private val context: Context) {
                             config = VadModelConfig(
                                 sileroVadModelConfig = SileroVadModelConfig(
                                     model = file.absolutePath,
-                                    threshold = 0.45f,
-                                    minSilenceDuration = 0.28f,
+                                    threshold = 0.50f,
+                                    minSilenceDuration = 0.45f,
                                     minSpeechDuration = 0.12f,
                                     windowSize = 512,
                                     maxSpeechDuration = (maxDurationMs / 1000f).coerceAtLeast(4f),
@@ -185,7 +185,6 @@ class LocalSpeechEngine(private val context: Context) {
         )
         if (recorder.state != AudioRecord.STATE_INITIALIZED) {
             recorder.release()
-            vad?.release()
             return@withContext SttResult("", 0L, loadedEngineLabel)
         }
 

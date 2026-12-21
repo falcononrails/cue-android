@@ -153,4 +153,71 @@ class FastPathRouterTest {
             FastPathRouter.route("What's the date today?", restaurantSnapshot, apps),
         )
     }
+
+    @Test
+    fun `circle wallet icon highlights node without escalating to qa`() {
+        val homeSnapshot = UiSnapshot(
+            packageName = "com.google.android.apps.nexuslauncher",
+            screenWidth = 1080,
+            screenHeight = 2400,
+            nodes = listOf(
+                UiNode(39, text = "Wallet", clickable = true, boundsLeft = 560, boundsTop = 1200, boundsRight = 760, boundsBottom = 1400),
+            ),
+        )
+        val action = FastPathRouter.route("Can you circle the wallet icon?", homeSnapshot, apps)
+        assertEquals(AgentAction.HighlightNode(39, "Wallet"), action)
+        assertTrue(!FastPathRouter.isVisualQuestionCommand("Can you circle the wallet icon?"))
+    }
+
+    @Test
+    fun `where is network setting highlights setting node instead of qa`() {
+        val settingsSnapshot = UiSnapshot(
+            packageName = "com.android.settings",
+            screenWidth = 1080,
+            screenHeight = 2400,
+            nodes = listOf(
+                UiNode(10, text = "Network & internet", clickable = true, boundsLeft = 40, boundsTop = 400, boundsRight = 1040, boundsBottom = 560),
+            ),
+        )
+        val action = FastPathRouter.route("Where is the network setting?", settingsSnapshot, apps)
+        assertEquals(AgentAction.HighlightNode(10, "Network & internet"), action)
+        assertTrue(!FastPathRouter.isVisualQuestionCommand("Where is the network setting?"))
+    }
+
+    @Test
+    fun `polite prefix open youtube launches app`() {
+        val action = FastPathRouter.route("Can you open YouTube?", restaurantSnapshot, apps)
+        assertEquals(AgentAction.LaunchApp("YouTube", "com.google.android.youtube"), action)
+    }
+
+    @Test
+    fun `alarm and timer commands parse deterministically`() {
+        assertEquals(
+            AgentAction.SetAlarm(null, null),
+            FastPathRouter.route("Set up an alarm.", restaurantSnapshot, apps),
+        )
+        assertEquals(
+            AgentAction.SetAlarm(7, 30),
+            FastPathRouter.route("Set an alarm for 7:30 am", restaurantSnapshot, apps),
+        )
+        assertEquals(
+            AgentAction.SetTimer(300),
+            FastPathRouter.route("Set a timer for 5 minutes", restaurantSnapshot, apps),
+        )
+    }
+
+    @Test
+    fun `open weather app on launcher prefers launching app over tapping group`() {
+        val launcherSnapshot = UiSnapshot(
+            packageName = "com.google.android.apps.nexuslauncher",
+            screenWidth = 1080,
+            screenHeight = 2400,
+            nodes = listOf(
+                UiNode(12, text = "Weather", clickable = true, boundsLeft = 40, boundsTop = 300, boundsRight = 320, boundsBottom = 580),
+            ),
+        )
+        val appsWithWeather = apps + AppEntry("Weather", "com.google.android.apps.weather", listOf("pixel weather", "google weather"))
+        val action = FastPathRouter.route("open weather app", launcherSnapshot, appsWithWeather)
+        assertEquals(AgentAction.LaunchApp("Weather", "com.google.android.apps.weather"), action)
+    }
 }

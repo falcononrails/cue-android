@@ -39,7 +39,6 @@ import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MicNone
 import androidx.compose.material.icons.rounded.Psychology
 import androidx.compose.material.icons.rounded.RadioButtonUnchecked
-import androidx.compose.material.icons.rounded.RecordVoiceOver
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Stop
@@ -97,7 +96,6 @@ fun MainScreen(
     onCancelDownload: (String) -> Unit,
     onDeleteModel: (ModelSpec) -> Unit,
     onActivateModel: (ModelSpec) -> Unit,
-    onToggleAutoSpeak: (Boolean) -> Unit,
     onChangeThemeMode: (ThemeMode) -> Unit,
     onTogglePureBlack: (Boolean) -> Unit,
 ) {
@@ -146,7 +144,6 @@ fun MainScreen(
                 else -> SettingsTab(
                     uiState = uiState,
                     onToggleOverlay = onToggleOverlay,
-                    onToggleAutoSpeak = onToggleAutoSpeak,
                     onChangeThemeMode = onChangeThemeMode,
                     onTogglePureBlack = onTogglePureBlack,
                 )
@@ -683,7 +680,6 @@ private fun ModelRow(
 private fun SettingsTab(
     uiState: AgentUiState,
     onToggleOverlay: (Boolean) -> Unit,
-    onToggleAutoSpeak: (Boolean) -> Unit,
     onChangeThemeMode: (ThemeMode) -> Unit,
     onTogglePureBlack: (Boolean) -> Unit,
 ) {
@@ -734,23 +730,12 @@ private fun SettingsTab(
         item {
             SettingSwitchItem(
                 index = 0,
-                count = 2,
+                count = 1,
                 icon = Icons.Rounded.Layers,
                 title = "Floating pill",
                 subtitle = "Status pill over any app",
                 checked = uiState.overlayVisible,
                 onCheckedChange = onToggleOverlay,
-            )
-        }
-        item {
-            SettingSwitchItem(
-                index = 1,
-                count = 2,
-                icon = Icons.Rounded.RecordVoiceOver,
-                title = "Speak answers",
-                subtitle = "Read visual answers aloud",
-                checked = uiState.autoSpeak,
-                onCheckedChange = onToggleAutoSpeak,
             )
         }
 

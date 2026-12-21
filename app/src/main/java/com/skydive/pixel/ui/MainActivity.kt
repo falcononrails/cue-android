@@ -66,7 +66,6 @@ class MainActivity : ComponentActivity() {
                     onCancelDownload = { orchestrator.cancelDownload(it) },
                     onDeleteModel = { orchestrator.deleteModel(it) },
                     onActivateModel = { orchestrator.activateModel(it) },
-                    onToggleAutoSpeak = { orchestrator.setAutoSpeak(it) },
                     onChangeThemeMode = { orchestrator.setThemeMode(it) },
                     onTogglePureBlack = { orchestrator.setPureBlack(it) },
                 )

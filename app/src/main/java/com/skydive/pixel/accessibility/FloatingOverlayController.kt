@@ -300,7 +300,6 @@ class FloatingOverlayController(
                     val secs = String.format(Locale.US, "%.1fs", state.countdownRemainingMs / 1000f)
                     Triple(amber, "Confirm in $secs", state.pendingSendLabel)
                 }
-                AgentStatus.SPEAKING -> Triple(accent, "Speaking", state.activeAnswer)
                 AgentStatus.BLOCKED -> Triple(liveRed, "Payment blocked", state.statusMessage)
                 AgentStatus.ERROR -> Triple(liveRed, "Notice", state.lastError.ifBlank { state.statusMessage })
                 AgentStatus.IDLE -> {

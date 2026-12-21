@@ -183,6 +183,26 @@ class SkydiveAccessibilityService : AccessibilityService() {
         return executeTap(target.centerX(), target.centerY(), bounds)
     }
 
+    fun showHighlightNode(nodeId: Int, snapshot: UiSnapshot): Boolean {
+        val target = snapshot.findNodeById(nodeId) ?: return false
+        val bounds = RectF(
+            target.boundsLeft.toFloat(),
+            target.boundsTop.toFloat(),
+            target.boundsRight.toFloat(),
+            target.boundsBottom.toFloat(),
+        )
+        actionOverlay?.showCircle(target.centerX(), target.centerY(), bounds)
+        return true
+    }
+
+    fun showHighlightNormalized(normX: Int, normY: Int): Boolean {
+        val (w, h) = screenSize()
+        val x = (normX.coerceIn(0, 1000) / 1000f) * w
+        val y = (normY.coerceIn(0, 1000) / 1000f) * h
+        actionOverlay?.showCircle(x, y, null)
+        return true
+    }
+
     fun showBlockedFeedback(nodeId: Int?, normX: Int?, normY: Int?, snapshot: UiSnapshot) {
         val (w, h) = screenSize()
         val target = nodeId?.let { snapshot.findNodeById(it) }

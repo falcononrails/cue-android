@@ -93,6 +93,7 @@ class AppLauncherIndex(private val context: Context) {
             pkg.contains("clock") || pkg.contains("deskclock") -> { add("clock"); add("google clock"); add("alarm"); add("timer") }
             pkg.contains("calculator") -> { add("calculator"); add("calc") }
             pkg.contains("calendar") -> { add("calendar"); add("google calendar") }
+            pkg.contains("apps.weather") -> { add("weather"); add("pixel weather"); add("google weather") }
         }
     }.distinct()
 }

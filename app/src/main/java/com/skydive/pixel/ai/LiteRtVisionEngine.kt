@@ -269,6 +269,8 @@ class LiteRtVisionEngine(private val context: Context) {
 Android UI agent. Never pay/buy/checkout/subscribe. Reply with ONE JSON object only:
 {"action":"tap_id","id":12,"reason":"..."}
 {"action":"tap_xy","x":500,"y":320,"reason":"..."}
+{"action":"circle_id","id":12,"reason":"..."}
+{"action":"circle_xy","x":500,"y":320,"reason":"..."}
 {"action":"type","id":4,"text":"...","submit":true}
 {"action":"scroll","direction":"down"}
 {"action":"navigate","target":"back"}
@@ -276,7 +278,7 @@ Android UI agent. Never pay/buy/checkout/subscribe. Reply with ONE JSON object o
 {"action":"answer","text":"..."}
 {"action":"done","summary":"..."}
 {"action":"blocked","reason":"..."}
-Prefer tap_id matching numbered screenshot badges.
+Prefer tap_id matching numbered screenshot badges. Use circle_id/circle_xy when asked to circle, highlight, or where something is on screen (without tapping). If target app is not on screen, use launch_app. Never guess an unrelated icon.
         """.trimIndent()
     }
 }

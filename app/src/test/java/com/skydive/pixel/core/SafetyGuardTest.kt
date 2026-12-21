@@ -85,4 +85,22 @@ class SafetyGuardTest {
             SafetyGuard.evaluate(AgentAction.Scroll(ScrollDirection.DOWN), shopSnapshot).verdict,
         )
     }
+
+    @Test
+    fun `blocks tapping wallet icon while allowing highlight`() {
+        val homeSnapshot = UiSnapshot(
+            packageName = "com.google.android.apps.nexuslauncher",
+            screenWidth = 1080,
+            screenHeight = 2400,
+            nodes = listOf(UiNode(39, text = "Wallet", clickable = true)),
+        )
+        assertEquals(
+            SafetyVerdict.BLOCK_PAYMENT,
+            SafetyGuard.evaluate(AgentAction.TapNode(39, "Wallet"), homeSnapshot).verdict,
+        )
+        assertEquals(
+            SafetyVerdict.ALLOW,
+            SafetyGuard.evaluate(AgentAction.HighlightNode(39, "Wallet"), homeSnapshot).verdict,
+        )
+    }
 }

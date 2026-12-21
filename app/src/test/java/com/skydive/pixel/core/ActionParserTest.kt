@@ -56,4 +56,16 @@ class ActionParserTest {
         assertTrue(action is AgentAction.Answer)
         assertEquals(raw, (action as AgentAction.Answer).text)
     }
+
+    @Test
+    fun `parses circle_id and circle_xy actions`() {
+        assertEquals(
+            AgentAction.HighlightNode(39, "Wallet"),
+            ActionParser.parse("""{"action":"circle_id","id":39,"reason":"Wallet"}"""),
+        )
+        assertEquals(
+            AgentAction.HighlightCoordinate(500, 400, "icon"),
+            ActionParser.parse("""{"action":"circle_xy","x":500,"y":400,"reason":"icon"}"""),
+        )
+    }
 }

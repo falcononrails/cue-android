@@ -89,6 +89,24 @@ object ActionParser {
                 AgentAction.LaunchApp(appName = app)
             }
 
+            "circle_id", "highlight_id" -> {
+                val id = obj.intOrNull("id") ?: return null
+                val reason = obj.stringOrNull("reason") ?: obj.stringOrNull("label").orEmpty()
+                AgentAction.HighlightNode(nodeId = id, label = reason)
+            }
+
+            "circle_xy", "highlight_xy", "circle", "highlight" -> {
+                val id = obj.intOrNull("id")
+                if (id != null) {
+                    val reason = obj.stringOrNull("reason") ?: obj.stringOrNull("label").orEmpty()
+                    return AgentAction.HighlightNode(nodeId = id, label = reason)
+                }
+                val x = obj.intOrNull("x")?.coerceIn(0, 1000) ?: return null
+                val y = obj.intOrNull("y")?.coerceIn(0, 1000) ?: return null
+                val reason = obj.stringOrNull("reason").orEmpty()
+                AgentAction.HighlightCoordinate(normX = x, normY = y, reason = reason)
+            }
+
             "answer", "reply", "say" -> {
                 val text = obj.stringOrNull("text") ?: obj.stringOrNull("answer") ?: return null
                 AgentAction.Answer(text.trim())

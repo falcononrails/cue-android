@@ -34,6 +34,35 @@ object FastPathRouter {
         "moins cher", "prix", "calor", "photo", "image", "picture", "color", "colour",
     )
 
+    private val politePrefixes = listOf(
+        "can you please ", "could you please ", "would you please ",
+        "can you ", "could you ", "would you ", "please ",
+        "peux-tu ", "peux tu ", "est-ce que tu peux ",
+        "s'il te plait ", "s il te plait ",
+    )
+
+    private val actionStarters = listOf(
+        "open ", "show ", "tap ", "click ", "press ", "select ",
+        "scroll ", "swipe ", "go ", "type ", "write ", "search ",
+        "circle ", "highlight ", "point ", "draw ", "set ",
+        "launch ", "start ", "create ", "add ", "wake ",
+        "where is ", "where's ", "wheres ", "where are ",
+        "ouvre ", "clique ", "entoure ", "surligne ", "cherche ", "mets ", "regle ", "ou est ",
+    )
+
+    private val highlightPrefixes = listOf(
+        "draw a circle around the ", "draw a circle around ",
+        "circle around the ", "circle around ", "circle the ", "circle ",
+        "highlight the ", "highlight ",
+        "point to the ", "point to ", "point at the ", "point at ",
+        "where is the ", "where is ", "where's the ", "where's ",
+        "wheres the ", "wheres ", "where are the ", "where are ",
+        "ou est le ", "ou est la ", "ou est l'", "ou est ",
+        "entoure le ", "entoure la ", "entoure l'", "entoure ", "surligne ",
+    )
+
+    private val genericUiSuffixes = listOf(" icon", " button", " app", " tab", " setting", " settings", " option")
+
     private val ordinalMap = mapOf(
         "first" to 0, "1st" to 0, "premier" to 0, "premiere" to 0,
         "second" to 1, "2nd" to 1, "deuxieme" to 1,
@@ -47,43 +76,77 @@ object FastPathRouter {
         snapshot: UiSnapshot,
         installedApps: List<AppEntry> = emptyList(),
     ): AgentAction {
-        val cleaned = rawCommand.trim().trimEnd('.', '!', ',')
+        val cleaned = rawCommand.trim().trimEnd('.', '!', ',', '?')
         if (cleaned.isEmpty()) return AgentAction.EscalateToVision("Empty command")
 
-        val norm = normalize(cleaned)
+        val core = stripPolitePrefix(cleaned).trim()
+        if (core.isEmpty()) return AgentAction.EscalateToVision("Empty command")
+
+        val norm = normalize(core)
 
         // 1. Immediate STOP / CANCEL
         if (isStopCommand(norm)) {
             return AgentAction.Stop
         }
 
-        // 2. Instant on-device system queries (no model needed)
+        // 2. Circle / highlight without tapping
+        matchHighlight(core, snapshot)?.let { return it }
+
+        // 3. Alarm / timer intents (deterministic Clock intent, never guess icons)
+        matchAlarmOrTimer(norm)?.let { return it }
+
+        // 4. Instant on-device system queries (no model needed)
         matchSystemQuery(norm)?.let { return it }
 
-        // 3. Visual Q&A -> go straight to Gemma 4 Vision on Tensor G6 NPU
-        if (isVisualQuestion(cleaned, norm)) {
+        // 5. Visual Q&A -> go straight to Gemma 4 Vision on Tensor G6 NPU
+        if (isVisualQuestion(rawCommand.trim(), core, norm)) {
             return AgentAction.EscalateToVision("Visual question requires Gemma 4 Vision")
         }
 
-        // 3. System navigation
+        // 6. System navigation
         matchNavigation(norm)?.let { return it }
 
-        // 4. Scroll / swipe
+        // 7. Scroll / swipe
         matchScroll(norm)?.let { return it }
 
-        // 5. Type / search
-        matchTypeOrSearch(cleaned, norm, snapshot)?.let { return it }
+        // 8. Type / search
+        matchTypeOrSearch(core, norm, snapshot)?.let { return it }
 
-        // 6. "open X" / "show me X" / "launch X" / "start X" / "ouvre X"
+        // 9. "open X" / "show me X" / "launch X" / "start X" / "ouvre X"
         val openTarget = extractPrefixedTarget(
-            cleaned = cleaned,
+            cleaned = core,
             prefixes = listOf(
                 "open the ", "open ", "show me the ", "show me ", "show the ", "show ",
                 "launch ", "start ", "go to ", "ouvre le ", "ouvre la ", "ouvre les ", "ouvre l'", "ouvre ",
             ),
         )
         if (openTarget != null) {
-            // Check visible screen nodes FIRST so "open photos" on a restaurant page taps the Photos tab!
+            val normTarget = normalize(openTarget)
+            val explicitApp = normTarget.endsWith(" app") ||
+                normTarget.endsWith(" application") ||
+                normTarget.startsWith("app ")
+            val cleanOpenTarget = when {
+                normTarget.endsWith(" application") -> openTarget.dropLast(" application".length).trim()
+                normTarget.endsWith(" app") -> openTarget.dropLast(" app".length).trim()
+                normTarget.startsWith("app ") -> openTarget.drop("app ".length).trim()
+                else -> openTarget
+            }.ifBlank { openTarget }
+            val onLauncher = snapshot.packageName.lowercase(Locale.ROOT).contains("launcher")
+
+            if (explicitApp || onLauncher) {
+                val appMatch = bestAppMatch(cleanOpenTarget, installedApps)
+                if (appMatch != null && appMatch.score >= 0.72) {
+                    return AgentAction.LaunchApp(appMatch.app.label, appMatch.app.packageName)
+                }
+                val nodeMatch = bestNodeMatch(cleanOpenTarget, snapshot.nodes, requireClickable = true)
+                if (nodeMatch != null && nodeMatch.score >= 0.72) {
+                    return AgentAction.TapNode(nodeMatch.node.id, nodeMatch.node.displayLabel())
+                }
+                matchOrdinalNode(cleanOpenTarget, snapshot)?.let { return it }
+                return AgentAction.EscalateToVision("No confident UI node or app match for \"$openTarget\"")
+            }
+
+            // Inside an app: check visible screen nodes FIRST so "open photos" on a restaurant page taps the Photos tab!
             val nodeMatch = bestNodeMatch(openTarget, snapshot.nodes, requireClickable = true)
             if (nodeMatch != null && nodeMatch.score >= 0.85) {
                 return AgentAction.TapNode(nodeMatch.node.id, nodeMatch.node.displayLabel())
@@ -102,9 +165,9 @@ object FastPathRouter {
             return AgentAction.EscalateToVision("No confident UI node or app match for \"$openTarget\"")
         }
 
-        // 7. Explicit tap / click / press / select
+        // 10. Explicit tap / click / press / select
         val tapTarget = extractPrefixedTarget(
-            cleaned = cleaned,
+            cleaned = core,
             prefixes = listOf("tap on the ", "tap on ", "tap the ", "tap ", "click on the ", "click on ", "click the ", "click ", "press the ", "press ", "select the ", "select ", "appuie sur ", "clique sur "),
         )
         if (tapTarget != null) {
@@ -116,17 +179,17 @@ object FastPathRouter {
             return AgentAction.EscalateToVision("Could not find \"$tapTarget\" in UI tree")
         }
 
-        // 8. Bare short command like "photos", "menu", "reviews", "first result"
+        // 11. Bare short command like "photos", "menu", "reviews", "first result"
         if (norm.split(' ').size <= 3) {
             matchOrdinalNode(norm, snapshot)?.let { return it }
-            val nodeMatch = bestNodeMatch(cleaned, snapshot.nodes, requireClickable = true)
+            val nodeMatch = bestNodeMatch(core, snapshot.nodes, requireClickable = true)
             if (nodeMatch != null && nodeMatch.score >= 0.84) {
                 return AgentAction.TapNode(nodeMatch.node.id, nodeMatch.node.displayLabel())
             }
         }
 
-        // 9. Multi-step or ambiguous command -> escalate to Gemma 4 Tensor G6 NPU
-        return AgentAction.EscalateToVision("No deterministic fast-path match for \"$cleaned\"")
+        // 12. Multi-step or ambiguous command -> escalate to Gemma 4 Tensor G6 NPU
+        return AgentAction.EscalateToVision("No deterministic fast-path match for \"$core\"")
     }
 
     fun isStopCommand(raw: String): Boolean {
@@ -137,8 +200,11 @@ object FastPathRouter {
     }
 
     fun isVisualQuestionCommand(rawCommand: String): Boolean {
-        val cleaned = rawCommand.trim().trimEnd('.', '!', ',')
-        return isVisualQuestion(cleaned, normalize(cleaned))
+        val trimmed = rawCommand.trim()
+        val cleaned = trimmed.trimEnd('.', '!', ',', '?')
+        val core = stripPolitePrefix(cleaned).trim()
+        val norm = normalize(core)
+        return isVisualQuestion(trimmed, core, norm)
     }
 
     private val multiStepMarkers = listOf(
@@ -151,17 +217,91 @@ object FastPathRouter {
         return multiStepMarkers.any { norm.contains(it) }
     }
 
-    private fun isVisualQuestion(raw: String, norm: String): Boolean {
-        if (raw.contains('?')) return true
-        if (visionQuestionPrefixes.any { norm.startsWith(it) }) return true
-        // Allow "open photos" / "tap photos" to hit fast path — only treat vision keywords as Q&A
-        // when the user isn't giving a direct tap/open/scroll command.
-        val isDirectTapOrOpen = norm.startsWith("open ") || norm.startsWith("show ") ||
-            norm.startsWith("tap ") || norm.startsWith("click ") ||
-            norm.startsWith("ouvre ") || norm.startsWith("clique ")
-        if (!isDirectTapOrOpen && visionKeywords.any { norm.contains(it) }) {
-            return true
+    private fun stripPolitePrefix(cleaned: String): String {
+        val lower = cleaned.lowercase(Locale.ROOT)
+        for (prefix in politePrefixes) {
+            if (lower.startsWith(prefix)) {
+                return cleaned.drop(prefix.length)
+            }
         }
+        return cleaned
+    }
+
+    private fun matchHighlight(core: String, snapshot: UiSnapshot): AgentAction? {
+        val target = extractPrefixedTarget(core, highlightPrefixes) ?: return null
+        val targetLower = target.lowercase(Locale.ROOT)
+        val stripped = genericUiSuffixes.fold(targetLower) { acc, suffix ->
+            if (acc.endsWith(suffix)) acc.removeSuffix(suffix).trim() else acc
+        }.trim()
+        val queries = if (stripped.isNotBlank() && stripped != targetLower) {
+            listOf(target, stripped)
+        } else {
+            listOf(target)
+        }
+        val best = queries
+            .mapNotNull { bestNodeMatch(it, snapshot.nodes, requireClickable = false) }
+            .maxByOrNull { it.score }
+        return if (best != null && best.score >= 0.65) {
+            AgentAction.HighlightNode(best.node.id, best.node.displayLabel())
+        } else {
+            AgentAction.EscalateToVision("Circle/highlight \"$target\" on screen")
+        }
+    }
+
+    private fun matchAlarmOrTimer(norm: String): AgentAction? {
+        val alarmPhrases = listOf(
+            "set up an alarm", "set an alarm", "set alarm", "create an alarm",
+            "new alarm", "add an alarm", "wake me up",
+            "mets une alarme", "regle une alarme", "ajouter une alarme",
+        )
+        if (alarmPhrases.any { norm.contains(it) }) {
+            val timeRegex = Regex("""(\d{1,2})(?::(\d{2})|\s+h\s*(\d{2})?|\s*(\d{2}))?\s*(am|pm|a m|p m)?""")
+            val match = timeRegex.find(norm)
+            if (match != null) {
+                var hour = match.groupValues[1].toIntOrNull()
+                val minute = match.groupValues[2].toIntOrNull()
+                    ?: match.groupValues[3].toIntOrNull()
+                    ?: match.groupValues[4].toIntOrNull()
+                    ?: 0
+                val meridiem = match.groupValues[5].replace(" ", "")
+                if (hour != null) {
+                    if (meridiem == "pm" && hour in 1..11) hour += 12
+                    if (meridiem == "am" && hour == 12) hour = 0
+                    if (hour in 0..23 && minute in 0..59) {
+                        return AgentAction.SetAlarm(hour = hour, minute = minute)
+                    }
+                }
+            }
+            return AgentAction.SetAlarm()
+        }
+
+        val timerPhrases = listOf(
+            "set a timer", "set timer", "start a timer", "start timer",
+            "timer for", "mets un minuteur", "minuteur de",
+        )
+        if (timerPhrases.any { norm.contains(it) }) {
+            val durRegex = Regex("""(\d+)\s*(hour|hours|hr|hrs|heure|heures|minute|minutes|min|mins|second|seconds|sec|secs|seconde|secondes)""")
+            val match = durRegex.find(norm)
+            val totalSeconds = match?.let { m ->
+                val value = m.groupValues[1].toIntOrNull() ?: return@let null
+                val unit = m.groupValues[2]
+                when {
+                    unit.startsWith("h") -> value * 3600
+                    unit.startsWith("min") -> value * 60
+                    else -> value
+                }
+            }
+            return AgentAction.SetTimer(seconds = totalSeconds)
+        }
+        return null
+    }
+
+    private fun isVisualQuestion(rawOriginal: String, core: String, norm: String): Boolean {
+        if (actionStarters.any { norm.startsWith(it) }) return false
+        if (matchAlarmOrTimer(norm) != null) return false
+        if (rawOriginal.contains('?') || core.contains('?')) return true
+        if (visionQuestionPrefixes.any { norm.startsWith(it) }) return true
+        if (visionKeywords.any { norm.contains(it) }) return true
         return false
     }
 

@@ -15,7 +15,7 @@ import kotlin.math.max
  */
 object SetOfMarkAnnotator {
 
-    private const val MAX_LONG_EDGE_PX = 768
+    private const val MAX_LONG_EDGE_PX = 1200
     private const val JPEG_QUALITY = 82
     private const val MAX_BADGES = 60
 

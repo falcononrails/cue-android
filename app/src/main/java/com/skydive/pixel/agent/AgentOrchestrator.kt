@@ -1,6 +1,8 @@
 package com.skydive.pixel.agent
 
 import android.content.Context
+import android.content.Intent
+import android.provider.AlarmClock
 import android.util.Log
 import com.skydive.pixel.accessibility.SetOfMarkAnnotator
 import com.skydive.pixel.accessibility.SkydiveAccessibilityService
@@ -10,7 +12,6 @@ import com.skydive.pixel.ai.ModelCatalog
 import com.skydive.pixel.ai.ModelDownloadManager
 import com.skydive.pixel.ai.ModelKind
 import com.skydive.pixel.ai.ModelSpec
-import com.skydive.pixel.ai.VoiceFeedbackEngine
 import com.skydive.pixel.core.ActionParser
 import com.skydive.pixel.core.AgentAction
 import com.skydive.pixel.core.AgentStatus
@@ -44,7 +45,6 @@ class AgentOrchestrator private constructor(private val context: Context) {
     val downloadManager = ModelDownloadManager(context)
     val visionEngine = LiteRtVisionEngine(context)
     val speechEngine = LocalSpeechEngine(context)
-    private val tts = VoiceFeedbackEngine(context)
 
     private val _uiState = MutableStateFlow(loadInitialUiState())
     val uiState: StateFlow<AgentUiState> = _uiState.asStateFlow()
@@ -190,11 +190,6 @@ class AgentOrchestrator private constructor(private val context: Context) {
         }
     }
 
-    fun setAutoSpeak(enabled: Boolean) {
-        _uiState.update { it.copy(autoSpeak = enabled) }
-        prefs.edit().putBoolean(KEY_AUTO_SPEAK, enabled).apply()
-    }
-
     fun setThemeMode(mode: ThemeMode) {
         _uiState.update { it.copy(themeMode = mode) }
         prefs.edit().putString(KEY_THEME_MODE, mode.name).apply()
@@ -221,7 +216,6 @@ class AgentOrchestrator private constructor(private val context: Context) {
         cancelRunningJob()
         cancelledFlag.set(false)
         sessionActive.set(true)
-        tts.stop()
 
         activeJob = scope.launch {
             _uiState.update {
@@ -291,7 +285,6 @@ class AgentOrchestrator private constructor(private val context: Context) {
         cancelledFlag.set(true)
         speechEngine.requestStopListening()
         visionEngine.cancelActiveInference()
-        tts.stop()
         activeJob?.cancel()
         activeJob = null
         _uiState.update {
@@ -334,7 +327,7 @@ class AgentOrchestrator private constructor(private val context: Context) {
             Log.i("SkydivePixel", "SystemQuery '${routed.kind}' in ${elapsed}ms -> $answer")
             _uiState.update {
                 it.copy(
-                    status = if (it.autoSpeak) AgentStatus.SPEAKING else AgentStatus.IDLE,
+                    status = AgentStatus.IDLE,
                     activeAnswer = answer,
                     lastActionTitle = answer,
                     lastActionMeta = "instant · $elapsed ms",
@@ -342,12 +335,6 @@ class AgentOrchestrator private constructor(private val context: Context) {
                 )
             }
             logStep(transcript, ExecutionRoute.FAST_PATH, answer, elapsed, sttLatencyMs, "instant")
-            if (_uiState.value.autoSpeak) {
-                tts.speakAndAwait(answer)
-                if (_uiState.value.status == AgentStatus.SPEAKING) {
-                    _uiState.update { it.copy(status = AgentStatus.IDLE) }
-                }
-            }
             return
         }
         if (routed !is AgentAction.EscalateToVision) {
@@ -473,7 +460,7 @@ class AgentOrchestrator private constructor(private val context: Context) {
                 is AgentAction.Answer -> {
                     _uiState.update {
                         it.copy(
-                            status = if (it.autoSpeak) AgentStatus.SPEAKING else AgentStatus.IDLE,
+                            status = AgentStatus.IDLE,
                             activeAnswer = action.text,
                             lastActionTitle = action.text.take(44),
                             lastActionMeta = "NPU · ${visionRes.latencyMs} ms",
@@ -488,12 +475,6 @@ class AgentOrchestrator private constructor(private val context: Context) {
                         sttLatencyMs = if (stepIdx == 1) sttLatencyMs else null,
                         detail = visionRes.backendLabel,
                     )
-                    if (_uiState.value.autoSpeak) {
-                        tts.speakAndAwait(action.text)
-                        if (_uiState.value.status == AgentStatus.SPEAKING) {
-                            _uiState.update { it.copy(status = AgentStatus.IDLE) }
-                        }
-                    }
                     return
                 }
 
@@ -597,9 +578,6 @@ class AgentOrchestrator private constructor(private val context: Context) {
                 )
             }
             logStep(userCommand, ExecutionRoute.SAFETY, "Blocked: ${safety.targetLabel}", latency, sttLatencyMs, safety.reason)
-            if (_uiState.value.autoSpeak) {
-                tts.speakAndAwait("Blocked. I cannot perform payments or purchases.")
-            }
             return ExecutionOutcome.BLOCKED
         }
 
@@ -621,6 +599,10 @@ class AgentOrchestrator private constructor(private val context: Context) {
             is AgentAction.Scroll -> service?.executeScroll(action.direction) == true
             is AgentAction.TapNode -> service?.executeTapNode(action.nodeId, snapshot) == true
             is AgentAction.TapCoordinate -> service?.executeTapNormalized(action.normX, action.normY) == true
+            is AgentAction.HighlightNode -> service?.showHighlightNode(action.nodeId, snapshot) == true
+            is AgentAction.HighlightCoordinate -> service?.showHighlightNormalized(action.normX, action.normY) == true
+            is AgentAction.SetAlarm -> launchAlarmIntent(action, service)
+            is AgentAction.SetTimer -> launchTimerIntent(action, service)
             is AgentAction.TypeText -> service?.executeTypeText(action.text, action.nodeId, snapshot, action.submit) == true
             else -> false
         }
@@ -691,9 +673,58 @@ class AgentOrchestrator private constructor(private val context: Context) {
         return true
     }
 
+    private fun launchAlarmIntent(action: AgentAction.SetAlarm, service: SkydiveAccessibilityService?): Boolean {
+        val intent = Intent(AlarmClock.ACTION_SET_ALARM).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+            if (action.hour != null) putExtra(AlarmClock.EXTRA_HOUR, action.hour)
+            if (action.minute != null) putExtra(AlarmClock.EXTRA_MINUTES, action.minute)
+            if (action.label.isNotBlank()) putExtra(AlarmClock.EXTRA_MESSAGE, action.label)
+        }
+        val host = service ?: context
+        return try {
+            host.startActivity(intent)
+            true
+        } catch (t: Throwable) {
+            Log.w("SkydivePixel", "ACTION_SET_ALARM failed: ${t.message}")
+            val clockPkg = appIndex.findBestPackageByName("clock")
+            if (!clockPkg.isNullOrBlank()) appIndex.launch(clockPkg, host) else false
+        }
+    }
+
+    private fun launchTimerIntent(action: AgentAction.SetTimer, service: SkydiveAccessibilityService?): Boolean {
+        val intent = Intent(AlarmClock.ACTION_SET_TIMER).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(AlarmClock.EXTRA_SKIP_UI, false)
+            if (action.seconds != null) putExtra(AlarmClock.EXTRA_LENGTH, action.seconds)
+            if (action.label.isNotBlank()) putExtra(AlarmClock.EXTRA_MESSAGE, action.label)
+        }
+        val host = service ?: context
+        return try {
+            host.startActivity(intent)
+            true
+        } catch (t: Throwable) {
+            Log.w("SkydivePixel", "ACTION_SET_TIMER failed: ${t.message}")
+            val clockPkg = appIndex.findBestPackageByName("clock")
+            if (!clockPkg.isNullOrBlank()) appIndex.launch(clockPkg, host) else false
+        }
+    }
+
     private fun describeAction(action: AgentAction): String = when (action) {
         is AgentAction.TapNode -> "Tapped ${action.label.ifBlank { "#${action.nodeId}" }}"
         is AgentAction.TapCoordinate -> action.reason.ifBlank { "Tapped screen" }
+        is AgentAction.HighlightNode -> "Circled ${action.label.ifBlank { "#${action.nodeId}" }}"
+        is AgentAction.HighlightCoordinate -> action.reason.ifBlank { "Circled on screen" }
+        is AgentAction.SetAlarm -> {
+            if (action.hour != null && action.minute != null) {
+                "Alarm ${String.format(java.util.Locale.US, "%d:%02d", action.hour, action.minute)}"
+            } else {
+                "Opened alarm"
+            }
+        }
+        is AgentAction.SetTimer -> {
+            if (action.seconds != null) "Timer ${action.seconds}s" else "Opened timer"
+        }
         is AgentAction.TypeText -> "Typed \"${action.text}\""
         is AgentAction.Scroll -> "Scrolled ${action.direction.name.lowercase()}"
         is AgentAction.Navigate -> "Went ${action.target.name.lowercase()}"
@@ -743,7 +774,6 @@ class AgentOrchestrator private constructor(private val context: Context) {
         val themeMode = ThemeMode.entries.firstOrNull { it.name == savedTheme } ?: ThemeMode.SYSTEM
         return AgentUiState(
             overlayVisible = prefs.getBoolean(KEY_OVERLAY_VISIBLE, true),
-            autoSpeak = prefs.getBoolean(KEY_AUTO_SPEAK, true),
             activeVlmModelId = prefs.getString(KEY_ACTIVE_VLM_ID, ModelCatalog.ID_GEMMA4_E2B_G6)
                 ?: ModelCatalog.ID_GEMMA4_E2B_G6,
             activeSttModelId = prefs.getString(KEY_ACTIVE_STT_ID, ModelCatalog.ID_PARAKEET_V3)
@@ -756,7 +786,6 @@ class AgentOrchestrator private constructor(private val context: Context) {
     companion object {
         private const val PREFS_NAME = "skydive_prefs"
         private const val KEY_OVERLAY_VISIBLE = "overlay_visible"
-        private const val KEY_AUTO_SPEAK = "auto_speak"
         private const val KEY_ACTIVE_VLM_ID = "active_vlm_id"
         private const val KEY_ACTIVE_STT_ID = "active_stt_id"
         private const val KEY_THEME_MODE = "theme_mode"

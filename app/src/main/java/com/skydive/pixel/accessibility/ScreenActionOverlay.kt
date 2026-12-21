@@ -65,6 +65,16 @@ class ScreenActionOverlay(
         }
     }
 
+    fun showCircle(x: Float, y: Float, bounds: RectF? = null) {
+        handler.post {
+            val view = canvasView ?: return@post
+            val (fromX, fromY) = view.lastCursorPosition()
+            view.setEffect(Effect.Circle(fromX, fromY, x, y, bounds))
+            view.updateCursorPosition(x, y)
+            startAnim(view, durationMs = 2400L)
+        }
+    }
+
     fun showSwipe(startX: Float, startY: Float, endX: Float, endY: Float) {
         handler.post {
             val view = canvasView ?: return@post
@@ -135,6 +145,13 @@ class ScreenActionOverlay(
             val y: Float,
             val bounds: RectF?,
         ) : Effect()
+        data class Circle(
+            val fromX: Float,
+            val fromY: Float,
+            val x: Float,
+            val y: Float,
+            val bounds: RectF?,
+        ) : Effect()
         data class Swipe(val sx: Float, val sy: Float, val ex: Float, val ey: Float) : Effect()
         data class Blocked(val bounds: RectF?, val x: Float, val y: Float) : Effect()
     }
@@ -173,6 +190,16 @@ class ScreenActionOverlay(
         private val boxStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
             strokeWidth = dp(2.5f)
+        }
+        private val circlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = dp(4.5f)
+            strokeCap = Paint.Cap.ROUND
+        }
+        private val circleHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = dp(11f)
+            strokeCap = Paint.Cap.ROUND
         }
         private val trailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
@@ -223,6 +250,49 @@ class ScreenActionOverlay(
 
                         fillPaint.color = withAlpha(accentColor, (ringFade * 255).toInt())
                         canvas.drawCircle(e.x, e.y, dp(6f) * (1f - ringT * 0.4f), fillPaint)
+                    }
+                }
+
+                is Effect.Circle -> {
+                    val glideEnd = 0.15f
+                    val drawEnd = 0.40f
+                    val holdEnd = 0.82f
+                    if (progress <= glideEnd) {
+                        val t = (progress / glideEnd).coerceIn(0f, 1f)
+                        val eased = 1f - (1f - t) * (1f - t)
+                        val cx = e.fromX + (e.x - e.fromX) * eased
+                        val cy = e.fromY + (e.y - e.fromY) * eased
+                        fillPaint.color = withAlpha(accentColor, 84)
+                        canvas.drawCircle(cx, cy, dp(16f), fillPaint)
+                        fillPaint.color = withAlpha(accentColor, 255)
+                        canvas.drawCircle(cx, cy, dp(7f), fillPaint)
+                    } else {
+                        val sweepFraction = if (progress <= drawEnd) {
+                            ((progress - glideEnd) / (drawEnd - glideEnd)).coerceIn(0f, 1f)
+                        } else {
+                            1f
+                        }
+                        val alphaScale = if (progress <= holdEnd) {
+                            1f
+                        } else {
+                            (1f - (progress - holdEnd) / (1f - holdEnd)).coerceIn(0f, 1f)
+                        }
+                        val pad = dp(10f)
+                        val minRadius = dp(38f)
+                        val oval = if (e.bounds != null) {
+                            val halfW = (e.bounds.width() * 0.5f + pad).coerceAtLeast(minRadius)
+                            val halfH = (e.bounds.height() * 0.5f + pad).coerceAtLeast(minRadius)
+                            val cx = e.bounds.centerX()
+                            val cy = e.bounds.centerY()
+                            RectF(cx - halfW, cy - halfH, cx + halfW, cy + halfH)
+                        } else {
+                            RectF(e.x - minRadius, e.y - minRadius, e.x + minRadius, e.y + minRadius)
+                        }
+                        val sweepAngle = 360f * sweepFraction
+                        circleHaloPaint.color = withAlpha(accentColor, (alphaScale * 76).toInt())
+                        circlePaint.color = withAlpha(accentColor, (alphaScale * 245).toInt())
+                        canvas.drawArc(oval, -90f, sweepAngle, false, circleHaloPaint)
+                        canvas.drawArc(oval, -90f, sweepAngle, false, circlePaint)
                     }
                 }
 

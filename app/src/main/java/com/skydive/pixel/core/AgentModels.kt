@@ -94,6 +94,10 @@ sealed class AgentAction {
     data class Scroll(val direction: ScrollDirection) : AgentAction()
     data class Navigate(val target: NavigateTarget) : AgentAction()
     data class LaunchApp(val appName: String, val packageName: String = "") : AgentAction()
+    data class HighlightNode(val nodeId: Int, val label: String = "") : AgentAction()
+    data class HighlightCoordinate(val normX: Int, val normY: Int, val reason: String = "") : AgentAction()
+    data class SetAlarm(val hour: Int? = null, val minute: Int? = null, val label: String = "") : AgentAction()
+    data class SetTimer(val seconds: Int? = null, val label: String = "") : AgentAction()
     data class SystemQuery(val kind: SystemQueryKind) : AgentAction()
     data class Answer(val text: String) : AgentAction()
     data class Wait(val ms: Long = 500L) : AgentAction()
@@ -133,7 +137,6 @@ enum class AgentStatus {
     FAST_PATH,
     THINKING_NPU,
     COUNTDOWN,
-    SPEAKING,
     BLOCKED,
     ERROR,
 }
@@ -156,7 +159,6 @@ data class AgentUiState(
     val history: List<ExecutionStep> = emptyList(),
     val overlayVisible: Boolean = true,
     val listeningSessionActive: Boolean = false,
-    val autoSpeak: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val pureBlack: Boolean = false,
     val lastError: String = "",
