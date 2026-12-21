@@ -23,10 +23,9 @@ import java.util.Locale
 import kotlin.math.abs
 
 /**
- * Compact floating orb / status pill rendered with TYPE_ACCESSIBILITY_OVERLAY so it stays
- * above any app without needing SYSTEM_ALERT_WINDOW permission.
- *
- * Automatically hides briefly during screenshots so the vision model sees the clean screen.
+ * Top-center Dynamic-Island-style floating pill matching Paolo's Z Fold demo and
+ * Pixel Material You colors. Shows crisp live status + last action timing
+ * (e.g. "Opened Photos" / "instant · 28 ms").
  */
 class FloatingOverlayController(
     private val context: Context,
@@ -40,12 +39,11 @@ class FloatingOverlayController(
 
     private var statusDot: View? = null
     private var titleView: TextView? = null
-    private var detailView: TextView? = null
+    private var subtitleView: TextView? = null
     private var stopButton: TextView? = null
     private var progressBar: ProgressBar? = null
 
     private var isVisible = false
-    private var isExpanded = false
 
     @SuppressLint("ClickableViewAccessibility")
     fun show() {
@@ -58,64 +56,69 @@ class FloatingOverlayController(
 
             val container = LinearLayout(context).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(12), dp(8), dp(12), dp(8))
-                background = roundedBg(Color.argb(235, 13, 19, 30), Color.argb(180, 34, 211, 238), 22f)
-                elevation = dp(8).toFloat()
+                setPadding(dp(14), dp(8), dp(14), dp(8))
+                background = roundedBg(pillBgColor(), strokeColor(accentColor()), 28f)
+                elevation = dp(10).toFloat()
             }
 
-            val topRow = LinearLayout(context).apply {
+            val mainRow = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
             }
 
             val dot = View(context).apply {
-                layoutParams = LinearLayout.LayoutParams(dp(10), dp(10)).apply {
-                    marginEnd = dp(8)
+                layoutParams = LinearLayout.LayoutParams(dp(9), dp(9)).apply {
+                    marginEnd = dp(10)
                 }
-                background = circleBg(Color.parseColor("#22D3EE"))
+                background = circleBg(accentColor())
             }
             statusDot = dot
 
-            val title = TextView(context).apply {
-                text = "Skydive"
-                setTextColor(Color.WHITE)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-                maxLines = 1
-                ellipsize = TextUtils.TruncateAt.END
+            val textCol = LinearLayout(context).apply {
+                orientation = LinearLayout.VERTICAL
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                     marginEnd = dp(10)
                 }
             }
+
+            val title = TextView(context).apply {
+                text = "Skydive"
+                setTextColor(Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+            }
             titleView = title
 
+            val subtitle = TextView(context).apply {
+                setTextColor(Color.parseColor("#B8C0CC"))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                maxLines = 3
+                ellipsize = TextUtils.TruncateAt.END
+                visibility = View.GONE
+            }
+            subtitleView = subtitle
+
+            textCol.addView(title)
+            textCol.addView(subtitle)
+
             val stopBtn = TextView(context).apply {
-                text = "STOP"
+                text = "Stop"
                 setTextColor(Color.WHITE)
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
                 setPadding(dp(10), dp(4), dp(10), dp(4))
-                background = roundedBg(Color.parseColor("#DC2626"), Color.parseColor("#F87171"), 12f)
+                background = roundedBg(Color.parseColor("#DC2626"), Color.parseColor("#F87171"), 16f)
                 visibility = View.GONE
                 setOnClickListener { onStopTap() }
             }
             stopButton = stopBtn
 
-            topRow.addView(dot)
-            topRow.addView(title)
-            topRow.addView(stopBtn)
-            container.addView(topRow)
-
-            val detail = TextView(context).apply {
-                setTextColor(Color.parseColor("#CBD5E1"))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                maxLines = 4
-                ellipsize = TextUtils.TruncateAt.END
-                visibility = View.GONE
-                setPadding(0, dp(4), 0, 0)
-            }
-            detailView = detail
-            container.addView(detail)
+            mainRow.addView(dot)
+            mainRow.addView(textCol)
+            mainRow.addView(stopBtn)
+            container.addView(mainRow)
 
             val progress = ProgressBar(context, null, android.R.attr.progressBarStyleHorizontal).apply {
                 max = 100
@@ -123,7 +126,7 @@ class FloatingOverlayController(
                 visibility = View.GONE
                 layoutParams = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.MATCH_PARENT,
-                    dp(5),
+                    dp(4),
                 ).apply { topMargin = dp(6) }
             }
             progressBar = progress
@@ -136,12 +139,11 @@ class FloatingOverlayController(
                 WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT,
             ).apply {
-                gravity = Gravity.TOP or Gravity.END
-                x = dp(16)
-                y = dp(140)
+                gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+                x = 0
+                y = dp(10)
             }
 
-            // Drag to reposition, short tap to trigger mic
             var startX = 0
             var startY = 0
             var touchX = 0f
@@ -163,8 +165,8 @@ class FloatingOverlayController(
                         val dy = event.rawY - touchY
                         if (abs(dx) > dp(6) || abs(dy) > dp(6)) {
                             moved = true
-                            params.x = (startX - dx.toInt()).coerceAtLeast(0)
-                            params.y = (startY + dy.toInt()).coerceAtLeast(dp(40))
+                            params.x = startX + dx.toInt()
+                            params.y = (startY + dy.toInt()).coerceAtLeast(dp(6))
                             try {
                                 windowManager.updateViewLayout(container, params)
                             } catch (_: Exception) {
@@ -173,9 +175,7 @@ class FloatingOverlayController(
                         true
                     }
                     MotionEvent.ACTION_UP -> {
-                        if (!moved) {
-                            onMicTap()
-                        }
+                        if (!moved) onMicTap()
                         true
                     }
                     else -> false
@@ -214,39 +214,51 @@ class FloatingOverlayController(
             val container = rootView as? LinearLayout ?: return@post
             val params = layoutParams ?: return@post
 
-            val (dotColor, borderColor, titleText, showStop) = when (state.status) {
-                AgentStatus.IDLE -> Quad("#22D3EE", "#22D3EE", "Skydive", false)
-                AgentStatus.LISTENING -> Quad("#EF4444", "#F87171", "Listening…", true)
-                AgentStatus.TRANSCRIBING -> Quad("#38BDF8", "#38BDF8", "Transcribing…", true)
-                AgentStatus.FAST_PATH -> Quad("#34D399", "#34D399", "Fast path", true)
-                AgentStatus.THINKING_NPU -> Quad("#A78BFA", "#A78BFA", "Tensor G6 NPU…", true)
+            val accent = accentColor()
+            val liveRed = Color.parseColor("#EF4444")
+            val amber = Color.parseColor("#F59E0B")
+
+            val showStop = state.listeningSessionActive ||
+                state.status == AgentStatus.COUNTDOWN ||
+                state.status == AgentStatus.THINKING_NPU ||
+                state.status == AgentStatus.FAST_PATH
+
+            val (dotColor, title, subtitle) = when (state.status) {
+                AgentStatus.LISTENING -> {
+                    val sub = state.lastActionTitle.ifBlank { "" }.let { last ->
+                        if (last.isNotBlank() && state.lastActionMeta.isNotBlank()) {
+                            "$last · ${state.lastActionMeta}"
+                        } else {
+                            ""
+                        }
+                    }
+                    Triple(liveRed, "Live", sub)
+                }
+                AgentStatus.TRANSCRIBING -> Triple(accent, "Hearing…", "")
+                AgentStatus.FAST_PATH -> Triple(accent, state.transcript.ifBlank { "Acting" }, "instant")
+                AgentStatus.THINKING_NPU -> Triple(accent, "Thinking…", state.transcript)
                 AgentStatus.COUNTDOWN -> {
                     val secs = String.format(Locale.US, "%.1fs", state.countdownRemainingMs / 1000f)
-                    Quad("#F59E0B", "#FBBF24", "Send in $secs", true)
+                    Triple(amber, "Confirm in $secs", state.pendingSendLabel)
                 }
-                AgentStatus.SPEAKING -> Quad("#34D399", "#34D399", "Speaking", true)
-                AgentStatus.BLOCKED -> Quad("#EF4444", "#EF4444", "Payment blocked", false)
-                AgentStatus.ERROR -> Quad("#F87171", "#F87171", "Error", false)
+                AgentStatus.SPEAKING -> Triple(accent, "Speaking", state.activeAnswer)
+                AgentStatus.BLOCKED -> Triple(liveRed, "Payment blocked", state.statusMessage)
+                AgentStatus.ERROR -> Triple(liveRed, "Notice", state.lastError.ifBlank { state.statusMessage })
+                AgentStatus.IDLE -> {
+                    if (state.lastActionTitle.isNotBlank()) {
+                        Triple(accent, state.lastActionTitle, state.lastActionMeta)
+                    } else {
+                        Triple(accent, "Skydive", "")
+                    }
+                }
             }
 
-            statusDot?.background = circleBg(Color.parseColor(dotColor))
-            container.background = roundedBg(Color.argb(238, 13, 19, 30), Color.parseColor(borderColor), 22f)
-            titleView?.text = titleText
+            statusDot?.background = circleBg(dotColor)
+            container.background = roundedBg(pillBgColor(), strokeColor(dotColor), 28f)
+            titleView?.text = title
+            subtitleView?.text = subtitle
+            subtitleView?.visibility = if (subtitle.isNotBlank()) View.VISIBLE else View.GONE
             stopButton?.visibility = if (showStop) View.VISIBLE else View.GONE
-
-            val detailText = when {
-                state.status == AgentStatus.COUNTDOWN ->
-                    "About to tap \"${state.pendingSendLabel}\" — say STOP"
-                state.status == AgentStatus.BLOCKED -> state.statusMessage
-                state.activeAnswer.isNotBlank() && state.status != AgentStatus.IDLE -> state.activeAnswer
-                state.transcript.isNotBlank() && state.status != AgentStatus.IDLE -> state.transcript
-                state.status == AgentStatus.ERROR -> state.lastError.ifBlank { state.statusMessage }
-                else -> ""
-            }
-
-            val shouldExpand = detailText.isNotBlank()
-            detailView?.text = detailText
-            detailView?.visibility = if (shouldExpand) View.VISIBLE else View.GONE
 
             if (state.status == AgentStatus.COUNTDOWN && state.countdownTotalMs > 0) {
                 progressBar?.visibility = View.VISIBLE
@@ -256,9 +268,9 @@ class FloatingOverlayController(
                 progressBar?.visibility = View.GONE
             }
 
-            val desiredWidth = if (shouldExpand) dp(260) else WindowManager.LayoutParams.WRAP_CONTENT
-            if (isExpanded != shouldExpand || params.width != desiredWidth) {
-                isExpanded = shouldExpand
+            val maxPillWidth = (context.resources.displayMetrics.widthPixels * 0.78f).toInt()
+            val desiredWidth = if (subtitle.length > 28) maxPillWidth else WindowManager.LayoutParams.WRAP_CONTENT
+            if (params.width != desiredWidth) {
                 params.width = desiredWidth
                 try {
                     windowManager.updateViewLayout(container, params)
@@ -280,6 +292,17 @@ class FloatingOverlayController(
             layoutParams = null
             isVisible = false
         }
+    }
+
+    private fun pillBgColor(): Int = Color.argb(238, 12, 14, 18)
+
+    private fun strokeColor(color: Int): Int =
+        Color.argb(120, Color.red(color), Color.green(color), Color.blue(color))
+
+    private fun accentColor(): Int = try {
+        context.getColor(android.R.color.system_accent1_200)
+    } catch (_: Exception) {
+        Color.parseColor("#A8C7FA")
     }
 
     private fun dp(value: Int): Int =
@@ -304,11 +327,4 @@ class FloatingOverlayController(
         shape = GradientDrawable.OVAL
         setColor(fill)
     }
-
-    private data class Quad(
-        val dotColor: String,
-        val borderColor: String,
-        val title: String,
-        val showStop: Boolean,
-    )
 }

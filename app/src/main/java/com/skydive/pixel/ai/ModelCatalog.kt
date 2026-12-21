@@ -18,8 +18,8 @@ data class ModelSpec(
     val filename: String,
     val extractedDirName: String? = null,
     val sizeMb: Int,
-    val recommended: Boolean = false,
     val isTensorG6Npu: Boolean = false,
+    val visibleInUi: Boolean = true,
 )
 
 object ModelCatalog {
@@ -33,66 +33,64 @@ object ModelCatalog {
     val all: List<ModelSpec> = listOf(
         ModelSpec(
             id = ID_GEMMA4_E2B_G6,
-            title = "Gemma 4 E2B IT (Tensor G6 NPU)",
-            subtitle = "AOT-compiled for Pixel 11 Pro TPU/NPU • Vision + text • Apache 2.0",
+            title = "Gemma 4 E2B",
+            subtitle = "Tensor G6 NPU",
             kind = ModelKind.VLM_LITERT,
             downloadUrl = "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/gemma-4-E2B-it_Google_Tensor_G6.litertlm",
             filename = "gemma-4-E2B-it_Google_Tensor_G6.litertlm",
             sizeMb = 3294,
-            recommended = true,
             isTensorG6Npu = true,
         ),
         ModelSpec(
             id = ID_GEMMA4_E4B,
-            title = "Gemma 4 E4B IT (GPU/CPU)",
-            subtitle = "Higher visual reasoning accuracy • Runs on GPU/CPU fallback",
+            title = "Gemma 4 E4B",
+            subtitle = "GPU / CPU",
             kind = ModelKind.VLM_LITERT,
             downloadUrl = "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/main/gemma-4-E4B-it.litertlm",
             filename = "gemma-4-E4B-it.litertlm",
             sizeMb = 3325,
-            recommended = false,
             isTensorG6Npu = false,
         ),
         ModelSpec(
             id = ID_PARAKEET_V3,
-            title = "Parakeet TDT 0.6B v3 int8",
-            subtitle = "NVIDIA ultra-fast STT (~0.1s) • EN, FR + 23 European languages",
+            title = "Parakeet TDT v3",
+            subtitle = "EN, FR + 23 languages",
             kind = ModelKind.STT_SHERPA_ARCHIVE,
             downloadUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2",
             filename = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2",
             extractedDirName = "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8",
             sizeMb = 466,
-            recommended = true,
         ),
         ModelSpec(
             id = ID_MOONSHINE_TINY_EN,
-            title = "Moonshine Tiny EN int8",
-            subtitle = "Lightweight fast English-only STT • Small RAM footprint",
+            title = "Moonshine Tiny",
+            subtitle = "English only",
             kind = ModelKind.STT_SHERPA_ARCHIVE,
             downloadUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-moonshine-tiny-en-int8.tar.bz2",
             filename = "sherpa-onnx-moonshine-tiny-en-int8.tar.bz2",
             extractedDirName = "sherpa-onnx-moonshine-tiny-en-int8",
             sizeMb = 103,
-            recommended = false,
         ),
         ModelSpec(
             id = ID_SILERO_VAD,
             title = "Silero VAD v5",
-            subtitle = "Voice activity detection for automatic end-of-speech cutoff",
+            subtitle = "Voice detection",
             kind = ModelKind.VAD_ONNX,
             downloadUrl = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad_v5.onnx",
             filename = "silero_vad_v5.onnx",
             sizeMb = 2,
-            recommended = true,
+            visibleInUi = false,
         ),
     )
 
+    val visibleVlmModels: List<ModelSpec>
+        get() = all.filter { it.visibleInUi && it.kind == ModelKind.VLM_LITERT }
+
+    val visibleSttModels: List<ModelSpec>
+        get() = all.filter { it.visibleInUi && it.kind == ModelKind.STT_SHERPA_ARCHIVE }
+
     fun find(id: String): ModelSpec? = all.firstOrNull { it.id == id }
 
-    /**
-     * External app-specific storage so both in-app downloads AND `adb push` into
-     * `/sdcard/Android/data/com.skydive.pixel/files/models/` work without root.
-     */
     fun modelsDir(context: Context): File {
         val dir = context.getExternalFilesDir("models") ?: File(context.filesDir, "models")
         if (!dir.exists()) dir.mkdirs()

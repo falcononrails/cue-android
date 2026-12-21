@@ -1,6 +1,7 @@
 package com.skydive.pixel.ai
 
 import android.content.Context
+import android.util.Log
 import com.google.ai.edge.litertlm.Backend
 import com.google.ai.edge.litertlm.Content
 import com.google.ai.edge.litertlm.Contents
@@ -8,6 +9,8 @@ import com.google.ai.edge.litertlm.Conversation
 import com.google.ai.edge.litertlm.ConversationConfig
 import com.google.ai.edge.litertlm.Engine
 import com.google.ai.edge.litertlm.EngineConfig
+import com.google.ai.edge.litertlm.ExperimentalApi
+import com.google.ai.edge.litertlm.ExperimentalFlags
 import com.google.ai.edge.litertlm.Message
 import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.ThinkingConfig
@@ -27,13 +30,15 @@ data class VisionInferenceResult(
 /**
  * On-device Vision-Language Engine powered by Google LiteRT-LM (Gemma 4 E2B Tensor G6 NPU).
  *
- * Automatically picks Backend.NPU(nativeLibraryDir) for AOT Tensor G6 models and falls back
- * gracefully to GPU -> CPU if NPU initialization fails on non-Tensor hardware or general models.
+ * Keeps two pre-warmed template conversations (UI action + visual Q&A) with prefilled system
+ * prompts and clones them per call so the Tensor G6 NPU avoids re-prefilling static tokens.
  */
 class LiteRtVisionEngine(private val context: Context) {
 
     private val engineMutex = Mutex()
     private var engine: Engine? = null
+    private var uiTemplate: Conversation? = null
+    private var qaTemplate: Conversation? = null
     private var loadedModelPath: String? = null
     private val activeConversation = AtomicReference<Conversation?>(null)
 
@@ -47,6 +52,7 @@ class LiteRtVisionEngine(private val context: Context) {
         }
     }
 
+    @OptIn(ExperimentalApi::class)
     private fun ensureLoadedLocked(spec: ModelSpec): Result<String> {
         val file = ModelCatalog.targetPath(context, spec)
         if (!file.isFile) {
@@ -57,10 +63,14 @@ class LiteRtVisionEngine(private val context: Context) {
         }
         releaseLocked()
 
+        ExperimentalFlags.visualTokenBudget = 280
+        ExperimentalFlags.enableNeonForNpuGreedySampling = true
+
         val candidates = buildBackendCandidates(spec)
         var lastError: Throwable? = null
         for ((label, mainBackend, visionBackend) in candidates) {
             try {
+                val t0 = System.currentTimeMillis()
                 val config = EngineConfig(
                     modelPath = file.absolutePath,
                     backend = mainBackend,
@@ -74,8 +84,18 @@ class LiteRtVisionEngine(private val context: Context) {
                 engine = newEngine
                 loadedModelPath = file.absolutePath
                 activeBackendLabel = label
+
+                // Pre-warm two KV-cache template slots (one for UI actions, one for visual Q&A).
+                uiTemplate = tryWarmTemplate(newEngine, SYSTEM_PROMPT, maxOut = 96)
+                qaTemplate = tryWarmTemplate(newEngine, QA_SYSTEM_PROMPT, maxOut = 192)
+
+                Log.i(
+                    "SkydivePixel",
+                    "Loaded ${spec.filename} on $label in ${System.currentTimeMillis() - t0}ms (warmSlots=${uiTemplate != null}/${qaTemplate != null})",
+                )
                 return Result.success(label)
             } catch (t: Throwable) {
+                Log.w("SkydivePixel", "Backend $label failed: ${t.message}")
                 lastError = t
             }
         }
@@ -83,13 +103,31 @@ class LiteRtVisionEngine(private val context: Context) {
         return Result.failure(lastError ?: IllegalStateException("Failed to initialize LiteRT-LM engine"))
     }
 
+    private fun tryWarmTemplate(eng: Engine, systemPrompt: String, maxOut: Int): Conversation? =
+        try {
+            eng.createConversation(
+                ConversationConfig(
+                    systemInstruction = Contents.of(systemPrompt),
+                    samplerConfig = SamplerConfig(topK = 20, topP = 0.9, temperature = 0.1),
+                    maxOutputToken = maxOut,
+                    thinkingConfig = ThinkingConfig(enableThinking = false),
+                    prefillPrefaceOnInit = true,
+                ),
+            )
+        } catch (t: Throwable) {
+            Log.w("SkydivePixel", "Warm KV slot skipped: ${t.message}")
+            null
+        }
+
+    @OptIn(ExperimentalApi::class)
     suspend fun analyzeScreenAndDecide(
         spec: ModelSpec,
         goal: String,
         screenshotJpeg: ByteArray,
         uiTreeSummary: String,
         stepHistory: List<String>,
-        thinkingEnabled: Boolean = false,
+        visualTokenBudget: Int = 140,
+        isVisualQa: Boolean = false,
     ): Result<VisionInferenceResult> = withContext(Dispatchers.IO) {
         engineMutex.withLock {
             val loaded = ensureLoadedLocked(spec)
@@ -100,29 +138,44 @@ class LiteRtVisionEngine(private val context: Context) {
 
             val t0 = System.currentTimeMillis()
             var conversation: Conversation? = null
+            var clonedFromWarm = false
             try {
-                val config = ConversationConfig(
-                    systemInstruction = Contents.of(SYSTEM_PROMPT),
-                    samplerConfig = SamplerConfig(topK = 20, topP = 0.9, temperature = 0.15),
-                    maxOutputToken = if (thinkingEnabled) 768 else 320,
-                    thinkingConfig = ThinkingConfig(enableThinking = thinkingEnabled),
-                )
-                conversation = eng.createConversation(config)
+                ExperimentalFlags.visualTokenBudget = visualTokenBudget
+                val template = if (isVisualQa) qaTemplate else uiTemplate
+                conversation = if (template != null && template.isAlive) {
+                    try {
+                        template.clone().also { clonedFromWarm = true }
+                    } catch (_: Throwable) {
+                        null
+                    }
+                } else {
+                    null
+                }
+                if (conversation == null) {
+                    val config = ConversationConfig(
+                        systemInstruction = Contents.of(if (isVisualQa) QA_SYSTEM_PROMPT else SYSTEM_PROMPT),
+                        samplerConfig = SamplerConfig(topK = 20, topP = 0.9, temperature = 0.1),
+                        maxOutputToken = if (isVisualQa) 192 else 96,
+                        thinkingConfig = ThinkingConfig(enableThinking = false),
+                    )
+                    conversation = eng.createConversation(config)
+                }
                 activeConversation.set(conversation)
 
-                val historyText = if (stepHistory.isEmpty()) {
-                    "None yet."
+                val prompt = if (isVisualQa) {
+                    "Question: $goal"
                 } else {
-                    stepHistory.takeLast(5).joinToString("\n") { "- $it" }
-                }
-
-                val prompt = buildString {
-                    appendLine("USER GOAL: $goal")
-                    appendLine("PREVIOUS STEPS:\n$historyText")
-                    appendLine("UI ELEMENTS (matching numbered badges on the screenshot):")
-                    appendLine(uiTreeSummary)
-                    appendLine()
-                    appendLine("Return ONLY one JSON object.")
+                    buildString {
+                        append("Goal: ").appendLine(goal)
+                        if (stepHistory.isNotEmpty()) {
+                            append("Done: ").appendLine(stepHistory.takeLast(3).joinToString("; "))
+                        }
+                        if (uiTreeSummary.isNotBlank()) {
+                            appendLine("UI:")
+                            appendLine(uiTreeSummary)
+                        }
+                        append("JSON:")
+                    }
                 }
 
                 val message = Message.user(
@@ -132,10 +185,15 @@ class LiteRtVisionEngine(private val context: Context) {
                     ),
                 )
                 val response = conversation.sendMessage(message)
+                val rawText = response.toString()
                 val latencyMs = System.currentTimeMillis() - t0
+                Log.i(
+                    "SkydivePixel",
+                    "NPU($activeBackendLabel) warm=$clonedFromWarm budget=$visualTokenBudget qa=$isVisualQa latency=${latencyMs}ms raw=${rawText.take(120)}",
+                )
                 Result.success(
                     VisionInferenceResult(
-                        rawText = response.toString(),
+                        rawText = rawText,
                         latencyMs = latencyMs,
                         backendLabel = activeBackendLabel,
                     ),
@@ -168,6 +226,16 @@ class LiteRtVisionEngine(private val context: Context) {
     private fun releaseLocked() {
         cancelActiveInference()
         try {
+            uiTemplate?.close()
+        } catch (_: Exception) {
+        }
+        try {
+            qaTemplate?.close()
+        } catch (_: Exception) {
+        }
+        uiTemplate = null
+        qaTemplate = null
+        try {
             engine?.close()
         } catch (_: Exception) {
         }
@@ -194,26 +262,21 @@ class LiteRtVisionEngine(private val context: Context) {
     }
 
     companion object {
+        private val QA_SYSTEM_PROMPT =
+            "Answer concisely from the phone screenshot in 1-2 short sentences."
+
         private val SYSTEM_PROMPT = """
-You are Skydive Pixel, a fast on-device Android phone agent running locally on a Pixel 11 Pro.
-You receive a screenshot with numbered cyan/emerald bounding-box badges [1], [2], ... and a compact list of UI elements.
-
-SAFETY RULES (NEVER violate):
-- NEVER pay, buy, purchase, checkout, place an order, subscribe, or transfer money. If the goal asks for a payment, return {"action":"blocked","reason":"Payment actions are disabled."}.
-
-OUTPUT FORMAT:
-Respond with ONLY a single compact JSON object (no markdown fences, no extra commentary):
-- Tap a numbered element: {"action":"tap_id","id":12,"reason":"Open Photos tab"}
-- Tap unnumbered area (normalized 0..1000): {"action":"tap_xy","x":500,"y":320,"reason":"Tap map pin"}
-- Type into field: {"action":"type","id":4,"text":"ramen","submit":true}
-- Scroll: {"action":"scroll","direction":"down"} (up/down/left/right)
-- Navigate: {"action":"navigate","target":"back"} (home/back/recents/notifications)
-- Launch app: {"action":"launch_app","app":"Maps"}
-- Answer a visual question directly (e.g. menu prices, reading screen): {"action":"answer","text":"The cheapest ramen is Shoyu Ramen at ¥980."}
-- Finish when goal is complete: {"action":"done","summary":"Opened Photos tab."}
-
-Prefer "answer" immediately when the user asks a question visible on the current screen.
-Prefer "tap_id" over "tap_xy" whenever a matching numbered badge exists.
+Android UI agent. Never pay/buy/checkout/subscribe. Reply with ONE JSON object only:
+{"action":"tap_id","id":12,"reason":"..."}
+{"action":"tap_xy","x":500,"y":320,"reason":"..."}
+{"action":"type","id":4,"text":"...","submit":true}
+{"action":"scroll","direction":"down"}
+{"action":"navigate","target":"back"}
+{"action":"launch_app","app":"Photos"}
+{"action":"answer","text":"..."}
+{"action":"done","summary":"..."}
+{"action":"blocked","reason":"..."}
+Prefer tap_id matching numbered screenshot badges.
         """.trimIndent()
     }
 }

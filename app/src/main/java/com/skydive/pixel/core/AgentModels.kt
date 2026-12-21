@@ -49,24 +49,28 @@ data class UiSnapshot(
 ) {
     fun findNodeById(id: Int): UiNode? = nodes.firstOrNull { it.id == id }
 
-    fun toCompactPromptString(maxNodes: Int = 80): String {
-        if (nodes.isEmpty()) return "(empty UI tree)"
-        val w = screenWidth.coerceAtLeast(1)
-        val h = screenHeight.coerceAtLeast(1)
-        return nodes.take(maxNodes).joinToString("\n") { node ->
-            val shortClass = node.className.substringAfterLast('.').ifEmpty { "View" }
-            val label = node.displayLabel().replace("\n", " ").take(80)
-            val cx = ((node.centerX() / w) * 1000).toInt().coerceIn(0, 1000)
-            val cy = ((node.centerY() / h) * 1000).toInt().coerceIn(0, 1000)
-            val flags = buildList {
-                if (node.clickable) add("clickable")
-                if (node.editable) add("editable")
-                if (node.scrollable) add("scrollable")
-                if (node.checked) add("checked")
-            }.joinToString(",")
-            val flagPart = if (flags.isNotEmpty()) " [$flags]" else ""
-            val labelPart = if (label.isNotEmpty()) " \"$label\"" else ""
-            "[${node.id}] $shortClass$labelPart ($cx,$cy)$flagPart"
+    fun toCompactPromptString(maxNodes: Int = 35): String {
+        if (nodes.isEmpty()) return "(empty)"
+        val prioritized = nodes
+            .sortedByDescending { node ->
+                when {
+                    node.editable -> 3
+                    node.clickable && node.displayLabel().isNotBlank() -> 2
+                    node.displayLabel().isNotBlank() -> 1
+                    else -> 0
+                }
+            }
+            .take(maxNodes)
+            .sortedBy { it.id }
+        return prioritized.joinToString("\n") { node ->
+            val label = node.displayLabel().replace("\n", " ").take(48)
+            val tag = when {
+                node.editable -> "E"
+                node.clickable -> "C"
+                node.scrollable -> "S"
+                else -> "T"
+            }
+            if (label.isNotEmpty()) "[${node.id}:$tag] $label" else "[${node.id}:$tag]"
         }
     }
 }
@@ -113,6 +117,12 @@ data class ExecutionStep(
     val detail: String = "",
 )
 
+enum class ThemeMode {
+    SYSTEM,
+    LIGHT,
+    DARK,
+}
+
 enum class AgentStatus {
     IDLE,
     LISTENING,
@@ -130,6 +140,8 @@ data class AgentUiState(
     val transcript: String = "",
     val activeAnswer: String = "",
     val statusMessage: String = "Ready",
+    val lastActionTitle: String = "",
+    val lastActionMeta: String = "",
     val countdownRemainingMs: Long = 0L,
     val countdownTotalMs: Long = 2500L,
     val pendingSendLabel: String = "",
@@ -137,11 +149,12 @@ data class AgentUiState(
     val sttBackendLabel: String = "Android Offline STT",
     val activeVlmModelId: String = "gemma-4-e2b-tensor-g6",
     val activeSttModelId: String = "parakeet-tdt-v3-int8",
+    val vlmLoading: Boolean = false,
     val history: List<ExecutionStep> = emptyList(),
     val overlayVisible: Boolean = true,
-    val backgroundServiceEnabled: Boolean = false,
+    val listeningSessionActive: Boolean = false,
     val autoSpeak: Boolean = true,
-    val thinkingEnabled: Boolean = false,
-    val sendCountdownMs: Long = 2500L,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val pureBlack: Boolean = false,
     val lastError: String = "",
 )

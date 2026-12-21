@@ -1,0 +1,232 @@
+package com.skydive.pixel.accessibility
+
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
+import android.animation.ValueAnimator
+import android.content.Context
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.PixelFormat
+import android.graphics.RectF
+import android.os.Handler
+import android.os.Looper
+import android.util.TypedValue
+import android.view.View
+import android.view.WindowManager
+import android.view.animation.DecelerateInterpolator
+
+/**
+ * Full-screen pass-through overlay that draws smooth visual feedback (tap ripples, target
+ * bounding-box highlights, swipe trails, and blocked payment markers) while Skydive acts.
+ *
+ * Uses TYPE_ACCESSIBILITY_OVERLAY + FLAG_NOT_TOUCHABLE so it needs zero extra permissions,
+ * never intercepts touches, and stays View.GONE when idle.
+ */
+class ScreenActionOverlay(
+    private val context: Context,
+    private val windowManager: WindowManager,
+) {
+    private val handler = Handler(Looper.getMainLooper())
+    private var canvasView: ActionCanvasView? = null
+    private var animator: ValueAnimator? = null
+
+    fun attach() {
+        handler.post {
+            if (canvasView != null) return@post
+            val view = ActionCanvasView(context).apply {
+                visibility = View.GONE
+            }
+            val params = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                PixelFormat.TRANSLUCENT,
+            )
+            try {
+                windowManager.addView(view, params)
+                canvasView = view
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    fun showTap(x: Float, y: Float, bounds: RectF? = null) {
+        handler.post {
+            val view = canvasView ?: return@post
+            view.setEffect(Effect.Tap(x, y, bounds))
+            startAnim(view, durationMs = 460L)
+        }
+    }
+
+    fun showSwipe(startX: Float, startY: Float, endX: Float, endY: Float) {
+        handler.post {
+            val view = canvasView ?: return@post
+            view.setEffect(Effect.Swipe(startX, startY, endX, endY))
+            startAnim(view, durationMs = 480L)
+        }
+    }
+
+    fun showBlocked(bounds: RectF?, x: Float, y: Float) {
+        handler.post {
+            val view = canvasView ?: return@post
+            view.setEffect(Effect.Blocked(bounds, x, y))
+            startAnim(view, durationMs = 650L)
+        }
+    }
+
+    fun clearImmediately() {
+        handler.post {
+            animator?.cancel()
+            animator = null
+            canvasView?.apply {
+                clear()
+                visibility = View.GONE
+            }
+        }
+    }
+
+    fun remove() {
+        handler.post {
+            animator?.cancel()
+            animator = null
+            canvasView?.let {
+                try {
+                    windowManager.removeView(it)
+                } catch (_: Exception) {
+                }
+            }
+            canvasView = null
+        }
+    }
+
+    private fun startAnim(view: ActionCanvasView, durationMs: Long) {
+        animator?.cancel()
+        view.visibility = View.VISIBLE
+        animator = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = durationMs
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { anim ->
+                view.progress = anim.animatedValue as Float
+                view.invalidate()
+            }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    view.clear()
+                    view.visibility = View.GONE
+                }
+            })
+            start()
+        }
+    }
+
+    private sealed class Effect {
+        data class Tap(val x: Float, val y: Float, val bounds: RectF?) : Effect()
+        data class Swipe(val sx: Float, val sy: Float, val ex: Float, val ey: Float) : Effect()
+        data class Blocked(val bounds: RectF?, val x: Float, val y: Float) : Effect()
+    }
+
+    private class ActionCanvasView(context: Context) : View(context) {
+        private var effect: Effect? = null
+        var progress: Float = 0f
+
+        private val accentColor: Int = try {
+            context.getColor(android.R.color.system_accent1_200)
+        } catch (_: Exception) {
+            Color.parseColor("#A8C7FA")
+        }
+        private val blockedColor = Color.parseColor("#EF4444")
+
+        private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = dp(3.5f)
+        }
+        private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.FILL
+        }
+        private val boxStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = dp(2.5f)
+        }
+        private val trailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = dp(6f)
+            strokeCap = Paint.Cap.ROUND
+        }
+
+        fun setEffect(newEffect: Effect) {
+            effect = newEffect
+            progress = 0f
+            invalidate()
+        }
+
+        fun clear() {
+            effect = null
+            invalidate()
+        }
+
+        override fun onDraw(canvas: Canvas) {
+            val e = effect ?: return
+            val fade = (1f - progress).coerceIn(0f, 1f)
+
+            when (e) {
+                is Effect.Tap -> {
+                    if (e.bounds != null) {
+                        val r = dp(14f)
+                        fillPaint.color = withAlpha(accentColor, (fade * 52).toInt())
+                        boxStrokePaint.color = withAlpha(accentColor, (fade * 210).toInt())
+                        canvas.drawRoundRect(e.bounds, r, r, fillPaint)
+                        canvas.drawRoundRect(e.bounds, r, r, boxStrokePaint)
+                    }
+                    val radius = dp(12f) + dp(40f) * progress
+                    ringPaint.color = withAlpha(accentColor, (fade * 235).toInt())
+                    canvas.drawCircle(e.x, e.y, radius, ringPaint)
+
+                    fillPaint.color = withAlpha(accentColor, (fade * 255).toInt())
+                    canvas.drawCircle(e.x, e.y, dp(6f) * (1f - progress * 0.4f), fillPaint)
+                }
+
+                is Effect.Swipe -> {
+                    val headX = e.sx + (e.ex - e.sx) * progress
+                    val headY = e.sy + (e.ey - e.sy) * progress
+                    trailPaint.color = withAlpha(accentColor, (fade * 190).toInt())
+                    canvas.drawLine(e.sx, e.sy, headX, headY, trailPaint)
+
+                    fillPaint.color = withAlpha(accentColor, (fade * 245).toInt())
+                    canvas.drawCircle(headX, headY, dp(10f), fillPaint)
+                    ringPaint.color = withAlpha(Color.WHITE, (fade * 180).toInt())
+                    canvas.drawCircle(headX, headY, dp(16f), ringPaint)
+                }
+
+                is Effect.Blocked -> {
+                    val r = dp(14f)
+                    val targetBox = e.bounds ?: RectF(
+                        e.x - dp(38f),
+                        e.y - dp(38f),
+                        e.x + dp(38f),
+                        e.y + dp(38f),
+                    )
+                    fillPaint.color = withAlpha(blockedColor, (fade * 70).toInt())
+                    boxStrokePaint.color = withAlpha(blockedColor, (fade * 245).toInt())
+                    canvas.drawRoundRect(targetBox, r, r, fillPaint)
+                    canvas.drawRoundRect(targetBox, r, r, boxStrokePaint)
+
+                    val cross = dp(14f)
+                    ringPaint.color = withAlpha(blockedColor, (fade * 255).toInt())
+                    canvas.drawLine(e.x - cross, e.y - cross, e.x + cross, e.y + cross, ringPaint)
+                    canvas.drawLine(e.x + cross, e.y - cross, e.x - cross, e.y + cross, ringPaint)
+                }
+            }
+        }
+
+        private fun withAlpha(color: Int, alpha: Int): Int =
+            Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
+
+        private fun dp(value: Float): Float =
+            TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, value, resources.displayMetrics)
+    }
+}

@@ -98,4 +98,28 @@ class FastPathRouterTest {
         assertTrue(action is AgentAction.TapNode)
         assertEquals(5, (action as AgentAction.TapNode).nodeId)
     }
+
+    @Test
+    fun `open google photos launches photos app via fast path when not on screen`() {
+        val homeSnapshot = UiSnapshot(
+            packageName = "com.google.android.apps.nexuslauncher",
+            screenWidth = 1080,
+            screenHeight = 2400,
+            nodes = emptyList(),
+        )
+        val appsWithoutGooglePrefix = listOf(
+            AppEntry("Photos", "com.google.android.apps.photos", emptyList()),
+        )
+        val action = FastPathRouter.route("open google photos", homeSnapshot, appsWithoutGooglePrefix)
+        assertTrue(action is AgentAction.LaunchApp)
+        assertEquals("com.google.android.apps.photos", (action as AgentAction.LaunchApp).packageName)
+    }
+
+    @Test
+    fun `detects visual questions and multi-step goals`() {
+        assertTrue(FastPathRouter.isVisualQuestionCommand("What's the cheapest ramen on this menu?"))
+        assertTrue(!FastPathRouter.isVisualQuestionCommand("open google photos"))
+        assertTrue(FastPathRouter.isMultiStepGoal("open maps and search for ramen"))
+        assertTrue(!FastPathRouter.isMultiStepGoal("open google photos"))
+    }
 }

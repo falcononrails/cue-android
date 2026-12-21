@@ -12,6 +12,7 @@ import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.util.Log
 import com.k2fsa.sherpa.onnx.FeatureConfig
 import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineMoonshineModelConfig
@@ -48,6 +49,8 @@ class LocalSpeechEngine(private val context: Context) {
 
     private val mutex = Mutex()
     private var recognizer: OfflineRecognizer? = null
+    private var cachedVad: Vad? = null
+    private var cachedVadPath: String? = null
     private var loadedModelDir: String? = null
     private var loadedEngineLabel: String = "Android Offline STT"
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -104,7 +107,7 @@ class LocalSpeechEngine(private val context: Context) {
     @SuppressLint("MissingPermission")
     suspend fun listenOnce(
         preferredSttId: String,
-        maxDurationMs: Long = 10_000L,
+        maxDurationMs: Long = 20_000L,
         onPartialState: (String) -> Unit = {},
     ): SttResult {
         stopRequested.set(false)
@@ -136,25 +139,40 @@ class LocalSpeechEngine(private val context: Context) {
             ?.takeIf { it.isFile }
 
         val vad = vadFile?.let { file ->
-            try {
-                Vad(
-                    assetManager = null,
-                    config = VadModelConfig(
-                        sileroVadModelConfig = SileroVadModelConfig(
-                            model = file.absolutePath,
-                            threshold = 0.45f,
-                            minSilenceDuration = 0.45f,
-                            minSpeechDuration = 0.15f,
-                            windowSize = 512,
-                            maxSpeechDuration = (maxDurationMs / 1000f).coerceAtLeast(4f),
-                        ),
-                        sampleRate = sampleRate,
-                        numThreads = 1,
-                        provider = "cpu",
-                    ),
-                )
-            } catch (_: Throwable) {
-                null
+            mutex.withLock {
+                if (cachedVad != null && cachedVadPath == file.absolutePath) {
+                    cachedVad!!.apply { reset() }
+                } else {
+                    try {
+                        cachedVad?.release()
+                    } catch (_: Exception) {
+                    }
+                    try {
+                        Vad(
+                            assetManager = null,
+                            config = VadModelConfig(
+                                sileroVadModelConfig = SileroVadModelConfig(
+                                    model = file.absolutePath,
+                                    threshold = 0.45f,
+                                    minSilenceDuration = 0.28f,
+                                    minSpeechDuration = 0.12f,
+                                    windowSize = 512,
+                                    maxSpeechDuration = (maxDurationMs / 1000f).coerceAtLeast(4f),
+                                ),
+                                sampleRate = sampleRate,
+                                numThreads = 1,
+                                provider = "cpu",
+                            ),
+                        ).also {
+                            cachedVad = it
+                            cachedVadPath = file.absolutePath
+                        }
+                    } catch (_: Throwable) {
+                        cachedVad = null
+                        cachedVadPath = null
+                        null
+                    }
+                }
             }
         }
 
@@ -171,7 +189,7 @@ class LocalSpeechEngine(private val context: Context) {
             return@withContext SttResult("", 0L, loadedEngineLabel)
         }
 
-        val pcmChunks = ArrayList<FloatArray>()
+        val pcmChunks = ArrayDeque<FloatArray>(165)
         var speechStarted = false
         var silenceFrames = 0
         val startMs = System.currentTimeMillis()
@@ -190,7 +208,8 @@ class LocalSpeechEngine(private val context: Context) {
                 if (read <= 0) continue
 
                 val floats = FloatArray(read) { i -> shortBuf[i] / 32768.0f }
-                pcmChunks.add(floats)
+                if (pcmChunks.size >= 160) pcmChunks.removeFirst()
+                pcmChunks.addLast(floats)
 
                 if (vad != null) {
                     if (read == window) {
@@ -218,7 +237,7 @@ class LocalSpeechEngine(private val context: Context) {
                         silenceFrames = 0
                     } else if (speechStarted) {
                         silenceFrames++
-                        if (silenceFrames > 18) break // ~570ms silence
+                        if (silenceFrames > 10) break // ~320ms silence
                     }
                 }
             }
@@ -231,7 +250,7 @@ class LocalSpeechEngine(private val context: Context) {
                 }
             }
 
-            if (capturedSamples == null && pcmChunks.isNotEmpty()) {
+            if (capturedSamples == null && speechStarted && pcmChunks.isNotEmpty()) {
                 val total = pcmChunks.sumOf { it.size }
                 val merged = FloatArray(total)
                 var offset = 0
@@ -245,7 +264,7 @@ class LocalSpeechEngine(private val context: Context) {
             recorder.stop()
 
             val samples = capturedSamples
-            if (samples == null || samples.size < sampleRate / 5) {
+            if (samples == null || (!speechStarted && samples.size < sampleRate / 4) || samples.size < sampleRate / 5) {
                 return@withContext SttResult("", 0L, loadedEngineLabel)
             }
 
@@ -260,6 +279,7 @@ class LocalSpeechEngine(private val context: Context) {
                 stream.release()
             }
             val latencyMs = System.currentTimeMillis() - t0
+            Log.i("SkydivePixel", "STT($loadedEngineLabel) decode=${latencyMs}ms text=\"$text\"")
             SttResult(text = text, latencyMs = latencyMs, engineLabel = loadedEngineLabel)
         } finally {
             try {
@@ -267,7 +287,6 @@ class LocalSpeechEngine(private val context: Context) {
             } catch (_: Exception) {
             }
             recorder.release()
-            vad?.release()
         }
     }
 
@@ -419,7 +438,13 @@ class LocalSpeechEngine(private val context: Context) {
             recognizer?.release()
         } catch (_: Exception) {
         }
+        try {
+            cachedVad?.release()
+        } catch (_: Exception) {
+        }
         recognizer = null
+        cachedVad = null
+        cachedVadPath = null
         loadedModelDir = null
     }
 }

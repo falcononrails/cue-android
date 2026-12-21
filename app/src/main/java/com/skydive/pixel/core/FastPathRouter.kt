@@ -130,6 +130,21 @@ object FastPathRouter {
         return words.size <= 3 && words.any { it in setOf("stop", "cancel", "abort", "arrete", "annule") }
     }
 
+    fun isVisualQuestionCommand(rawCommand: String): Boolean {
+        val cleaned = rawCommand.trim().trimEnd('.', '!', ',')
+        return isVisualQuestion(cleaned, normalize(cleaned))
+    }
+
+    private val multiStepMarkers = listOf(
+        " and then ", " then ", " and ", " after that ",
+        " et puis ", " puis ", " ensuite ", " et ",
+    )
+
+    fun isMultiStepGoal(rawCommand: String): Boolean {
+        val norm = " ${normalize(rawCommand)} "
+        return multiStepMarkers.any { norm.contains(it) }
+    }
+
     private fun isVisualQuestion(raw: String, norm: String): Boolean {
         if (raw.contains('?')) return true
         if (visionQuestionPrefixes.any { norm.startsWith(it) }) return true
@@ -283,11 +298,19 @@ object FastPathRouter {
     private fun bestAppMatch(query: String, apps: List<AppEntry>): ScoredApp? {
         val qNorm = normalize(query)
         if (qNorm.isBlank()) return null
+        val qWithoutGoogle = qNorm.removePrefix("google ").trim()
+        val queries = if (qWithoutGoogle != qNorm && qWithoutGoogle.isNotBlank()) {
+            listOf(qNorm, qWithoutGoogle)
+        } else {
+            listOf(qNorm)
+        }
 
         var best: ScoredApp? = null
         for (app in apps) {
             val candidates = listOf(app.label) + app.aliases
-            val score = candidates.maxOfOrNull { similarity(qNorm, normalize(it)) } ?: 0.0
+            val score = queries.maxOf { q ->
+                candidates.maxOfOrNull { similarity(q, normalize(it)) } ?: 0.0
+            }
             if (best == null || score > best.score) {
                 best = ScoredApp(app, score)
             }

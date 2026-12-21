@@ -31,10 +31,12 @@ object AccessibilityTreeExtractor {
         val seenKeys = mutableSetOf<String>()
         var nextId = 1
 
-        fun walk(node: AccessibilityNodeInfo?) {
+        fun walk(node: AccessibilityNodeInfo?, ancestorClickable: Boolean) {
             if (node == null || collected.size >= MAX_NODES) return
             val pkg = node.packageName?.toString().orEmpty()
             if (pkg == ignoredPackage) return
+
+            val effectiveClickable = node.isClickable || ancestorClickable
 
             if (node.isVisibleToUser) {
                 val rect = Rect()
@@ -48,11 +50,11 @@ object AccessibilityTreeExtractor {
                     val desc = node.contentDescription?.toString()?.trim().orEmpty()
                     val hint = node.hintText?.toString()?.trim().orEmpty()
                     val isEditable = node.isEditable
-                    val isClickable = node.isClickable
+                    val isClickable = effectiveClickable
                     val isScrollable = node.isScrollable
 
                     val hasMeaning = text.isNotEmpty() || desc.isNotEmpty() || hint.isNotEmpty() || isEditable
-                    val useful = hasMeaning || isClickable || isScrollable
+                    val useful = hasMeaning || node.isClickable || isScrollable
 
                     if (useful) {
                         val effectiveLabel = text.ifEmpty { desc }.ifEmpty { hint }
@@ -100,12 +102,12 @@ object AccessibilityTreeExtractor {
                     null
                 }
                 if (child != null) {
-                    walk(child)
+                    walk(child, effectiveClickable)
                 }
             }
         }
 
-        walk(root)
+        walk(root, false)
 
         return UiSnapshot(
             packageName = activePkg,

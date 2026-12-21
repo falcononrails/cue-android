@@ -3,7 +3,6 @@ package com.skydive.pixel.ui
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
@@ -21,18 +20,11 @@ class MainActivity : ComponentActivity() {
 
     private lateinit var orchestrator: AgentOrchestrator
     private val micGrantedState = mutableStateOf(false)
-    private val notifGrantedState = mutableStateOf(true)
 
     private val micLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         micGrantedState.value = granted
-    }
-
-    private val notifLauncher = registerForActivityResult(
-        ActivityResultContracts.RequestPermission(),
-    ) { granted ->
-        notifGrantedState.value = granted
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -47,23 +39,20 @@ class MainActivity : ComponentActivity() {
             val downloads by orchestrator.downloadManager.activeDownloads.collectAsState()
             val a11yConnected by SkydiveAccessibilityService.isConnected.collectAsState()
 
-            SkydivePixelTheme {
+            SkydivePixelTheme(
+                themeMode = uiState.themeMode,
+                pureBlack = uiState.pureBlack,
+            ) {
                 MainScreen(
                     uiState = uiState,
                     installedModelIds = installed,
                     downloads = downloads,
                     accessibilityEnabled = a11yConnected,
                     micGranted = micGrantedState.value,
-                    notificationsGranted = notifGrantedState.value,
                     onOpenAccessibilitySettings = {
                         startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                     },
                     onRequestMic = { micLauncher.launch(Manifest.permission.RECORD_AUDIO) },
-                    onRequestNotifications = {
-                        if (Build.VERSION.SDK_INT >= 33) {
-                            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                        }
-                    },
                     onToggleOverlay = { orchestrator.setOverlayVisible(it) },
                     onMicClick = {
                         if (!micGrantedState.value) {
@@ -72,19 +61,14 @@ class MainActivity : ComponentActivity() {
                             orchestrator.toggleVoiceCapture()
                         }
                     },
-                    onStopClick = { orchestrator.stopNow("STOP button pressed") },
-                    onSubmitCommand = { orchestrator.submitTextCommand(it) },
+                    onStopClick = { orchestrator.stopNow("Stopped") },
                     onDownloadModel = { orchestrator.downloadModel(it) },
                     onCancelDownload = { orchestrator.cancelDownload(it) },
                     onDeleteModel = { orchestrator.deleteModel(it) },
-                    onPreloadVlm = { orchestrator.preloadVlm(it) },
-                    onUnloadVlm = { orchestrator.unloadVlm() },
-                    onSelectVlm = { orchestrator.selectVlmModel(it) },
-                    onSelectStt = { orchestrator.selectSttModel(it) },
+                    onActivateModel = { orchestrator.activateModel(it) },
                     onToggleAutoSpeak = { orchestrator.setAutoSpeak(it) },
-                    onToggleBackgroundService = { orchestrator.setBackgroundServiceEnabled(it) },
-                    onToggleThinking = { orchestrator.setThinkingEnabled(it) },
-                    onChangeCountdownMs = { orchestrator.setSendCountdownMs(it) },
+                    onChangeThemeMode = { orchestrator.setThemeMode(it) },
+                    onTogglePureBlack = { orchestrator.setPureBlack(it) },
                 )
             }
         }
@@ -101,13 +85,5 @@ class MainActivity : ComponentActivity() {
             this,
             Manifest.permission.RECORD_AUDIO,
         ) == PackageManager.PERMISSION_GRANTED
-        notifGrantedState.value = if (Build.VERSION.SDK_INT >= 33) {
-            ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.POST_NOTIFICATIONS,
-            ) == PackageManager.PERMISSION_GRANTED
-        } else {
-            true
-        }
     }
 }

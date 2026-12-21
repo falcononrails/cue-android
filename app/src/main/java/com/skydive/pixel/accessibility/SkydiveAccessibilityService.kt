@@ -4,6 +4,7 @@ import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
 import android.graphics.Bitmap
 import android.graphics.Path
+import android.graphics.RectF
 import android.os.Bundle
 import android.view.Display
 import android.view.WindowManager
@@ -25,6 +26,7 @@ import kotlin.coroutines.resume
 class SkydiveAccessibilityService : AccessibilityService() {
 
     private var overlay: FloatingOverlayController? = null
+    private var actionOverlay: ScreenActionOverlay? = null
 
     override fun onServiceConnected() {
         super.onServiceConnected()
@@ -32,12 +34,14 @@ class SkydiveAccessibilityService : AccessibilityService() {
         _isConnected.value = true
 
         val wm = getSystemService(WINDOW_SERVICE) as WindowManager
+        actionOverlay = ScreenActionOverlay(this, wm).also { it.attach() }
+
         val orchestrator = AgentOrchestrator.getInstance(applicationContext)
         overlay = FloatingOverlayController(
             context = this,
             windowManager = wm,
             onMicTap = { orchestrator.toggleVoiceCapture() },
-            onStopTap = { orchestrator.stopNow("STOP button pressed") },
+            onStopTap = { orchestrator.stopNow("Stopped") },
         ).also {
             val state = orchestrator.uiState.value
             if (state.overlayVisible) {
@@ -56,6 +60,8 @@ class SkydiveAccessibilityService : AccessibilityService() {
     }
 
     override fun onDestroy() {
+        actionOverlay?.remove()
+        actionOverlay = null
         overlay?.remove()
         overlay = null
         instanceRef.compareAndSet(this, null)
@@ -87,8 +93,9 @@ class SkydiveAccessibilityService : AccessibilityService() {
     }
 
     suspend fun captureScreenshotBitmap(): Bitmap? {
+        actionOverlay?.clearImmediately()
         overlay?.hideTemporarily(true)
-        delay(85L)
+        delay(45L)
         return try {
             suspendCancellableCoroutine { cont ->
                 takeScreenshot(
@@ -119,10 +126,11 @@ class SkydiveAccessibilityService : AccessibilityService() {
         }
     }
 
-    suspend fun executeTap(x: Float, y: Float): Boolean {
+    suspend fun executeTap(x: Float, y: Float, bounds: RectF? = null): Boolean {
         val (w, h) = screenSize()
         val cx = x.coerceIn(1f, (w - 1).toFloat())
         val cy = y.coerceIn(1f, (h - 1).toFloat())
+        actionOverlay?.showTap(cx, cy, bounds)
         val path = Path().apply { moveTo(cx, cy) }
         val stroke = GestureDescription.StrokeDescription(path, 0L, 60L)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
@@ -138,13 +146,44 @@ class SkydiveAccessibilityService : AccessibilityService() {
 
     suspend fun executeTapNode(nodeId: Int, snapshot: UiSnapshot): Boolean {
         val target = snapshot.findNodeById(nodeId) ?: return false
-        val live = AccessibilityTreeExtractor.findMatchingLiveNode(rootInActiveWindow, target)
+        val bounds = RectF(
+            target.boundsLeft.toFloat(),
+            target.boundsTop.toFloat(),
+            target.boundsRight.toFloat(),
+            target.boundsBottom.toFloat(),
+        )
+        actionOverlay?.showTap(target.centerX(), target.centerY(), bounds)
+
+        var live = AccessibilityTreeExtractor.findMatchingLiveNode(rootInActiveWindow, target)
+        while (live != null && !live.isClickable) {
+            live = live.parent
+        }
         if (live != null && live.isClickable) {
             if (live.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
                 return true
             }
         }
-        return executeTap(target.centerX(), target.centerY())
+        return executeTap(target.centerX(), target.centerY(), bounds)
+    }
+
+    fun showBlockedFeedback(nodeId: Int?, normX: Int?, normY: Int?, snapshot: UiSnapshot) {
+        val (w, h) = screenSize()
+        val target = nodeId?.let { snapshot.findNodeById(it) }
+        if (target != null) {
+            val bounds = RectF(
+                target.boundsLeft.toFloat(),
+                target.boundsTop.toFloat(),
+                target.boundsRight.toFloat(),
+                target.boundsBottom.toFloat(),
+            )
+            actionOverlay?.showBlocked(bounds, target.centerX(), target.centerY())
+        } else if (normX != null && normY != null) {
+            val x = (normX.coerceIn(0, 1000) / 1000f) * w
+            val y = (normY.coerceIn(0, 1000) / 1000f) * h
+            actionOverlay?.showBlocked(null, x, y)
+        } else {
+            actionOverlay?.showBlocked(null, w * 0.5f, h * 0.5f)
+        }
     }
 
     suspend fun executeTypeText(
@@ -188,6 +227,7 @@ class SkydiveAccessibilityService : AccessibilityService() {
             ScrollDirection.RIGHT -> listOf(w * 0.82f, h * 0.5f, w * 0.18f, h * 0.5f)
             ScrollDirection.LEFT -> listOf(w * 0.18f, h * 0.5f, w * 0.82f, h * 0.5f)
         }
+        actionOverlay?.showSwipe(sx, sy, ex, ey)
         val path = Path().apply {
             moveTo(sx, sy)
             lineTo(ex, ey)

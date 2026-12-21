@@ -1,41 +1,61 @@
 package com.skydive.pixel.ui
 
+import android.app.Activity
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.core.view.WindowCompat
+import com.skydive.pixel.core.ThemeMode
 
-val ObsidianBg = Color(0xFF0A0E14)
-val CardSurface = Color(0xFF121926)
-val CardElevated = Color(0xFF1A2334)
-val CyanAccent = Color(0xFF22D3EE)
-val EmeraldFast = Color(0xFF34D399)
-val VioletNpu = Color(0xFFA78BFA)
-val AmberCountdown = Color(0xFFFBBF24)
-val CrimsonBlock = Color(0xFFEF4444)
-val TextPrimary = Color(0xFFF1F5F9)
-val TextSecondary = Color(0xFF94A3B8)
-
-private val SkydiveColorScheme = darkColorScheme(
-    primary = CyanAccent,
-    onPrimary = Color(0xFF062028),
-    secondary = EmeraldFast,
-    onSecondary = Color(0xFF042218),
-    tertiary = VioletNpu,
-    background = ObsidianBg,
-    onBackground = TextPrimary,
-    surface = CardSurface,
-    onSurface = TextPrimary,
-    surfaceVariant = CardElevated,
-    onSurfaceVariant = TextSecondary,
-    error = CrimsonBlock,
-    onError = Color.White,
-)
-
+/**
+ * Material You dynamic theme (Android 12+, minSdk = 31) with System / Light / Dark and Pure Black AMOLED.
+ */
 @Composable
-fun SkydivePixelTheme(content: @Composable () -> Unit) {
+fun SkydivePixelTheme(
+    themeMode: ThemeMode = ThemeMode.SYSTEM,
+    pureBlack: Boolean = false,
+    content: @Composable () -> Unit,
+) {
+    val useDark = when (themeMode) {
+        ThemeMode.SYSTEM -> isSystemInDarkTheme()
+        ThemeMode.DARK -> true
+        ThemeMode.LIGHT -> false
+    }
+
+    val context = LocalContext.current
+    val baseScheme = if (useDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+    val colorScheme = if (useDark && pureBlack) {
+        baseScheme.copy(
+            background = Color.Black,
+            surface = Color.Black,
+            surfaceContainerLowest = Color.Black,
+            surfaceContainerLow = Color(0xFF0D0E11),
+            surfaceContainer = Color(0xFF14161A),
+            surfaceContainerHigh = Color(0xFF1D2025),
+            surfaceContainerHighest = Color(0xFF262930),
+        )
+    } else {
+        baseScheme
+    }
+
+    val view = LocalView.current
+    if (!view.isInEditMode) {
+        SideEffect {
+            val window = (view.context as? Activity)?.window ?: return@SideEffect
+            val insets = WindowCompat.getInsetsController(window, view)
+            insets.isAppearanceLightStatusBars = !useDark
+            insets.isAppearanceLightNavigationBars = !useDark
+        }
+    }
+
     MaterialTheme(
-        colorScheme = SkydiveColorScheme,
+        colorScheme = colorScheme,
         content = content,
     )
 }

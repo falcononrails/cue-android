@@ -3,7 +3,10 @@ package com.skydive.pixel.agent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.util.Log
+import com.skydive.pixel.accessibility.SkydiveAccessibilityService
 import com.skydive.pixel.core.AppEntry
+import com.skydive.pixel.core.FastPathRouter
 
 class AppLauncherIndex(private val context: Context) {
 
@@ -30,44 +33,66 @@ class AppLauncherIndex(private val context: Context) {
         return entries
     }
 
-    fun launch(packageName: String): Boolean {
-        val launchIntent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return false
+    fun launch(packageName: String, launcherContext: Context = context): Boolean {
+        val launchIntent = context.packageManager.getLaunchIntentForPackage(packageName) ?: run {
+            Log.w("SkydivePixel", "LaunchApp no launch intent for $packageName")
+            return false
+        }
         launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        // Prefer launching from AccessibilityService so Android 14-17 grants BAL exemption.
+        val host = SkydiveAccessibilityService.getInstance() ?: launcherContext
         return try {
-            context.startActivity(launchIntent)
+            host.startActivity(launchIntent)
+            Log.i("SkydivePixel", "LaunchApp $packageName ok=true via=${host.javaClass.simpleName}")
             true
-        } catch (_: Exception) {
+        } catch (t: Throwable) {
+            Log.w("SkydivePixel", "LaunchApp $packageName failed: ${t.message}")
             false
         }
     }
 
     fun findBestPackageByName(name: String): String? {
-        val target = name.lowercase().trim()
-        val apps = getApps()
-        return apps.firstOrNull { it.label.equals(target, ignoreCase = true) }?.packageName
-            ?: apps.firstOrNull { it.label.lowercase().contains(target) }?.packageName
-            ?: apps.firstOrNull { it.aliases.any { a -> a.equals(target, ignoreCase = true) } }?.packageName
+        val qNorm = FastPathRouter.normalize(name)
+        if (qNorm.isBlank()) return null
+        val qStripped = qNorm.removePrefix("google ").trim()
+        val queries = if (qStripped != qNorm && qStripped.isNotBlank()) listOf(qNorm, qStripped) else listOf(qNorm)
+
+        var bestPkg: String? = null
+        var bestScore = 0.0
+        for (app in getApps()) {
+            val candidates = (listOf(app.label) + app.aliases).map { FastPathRouter.normalize(it) }
+            val score = queries.maxOf { q ->
+                candidates.maxOfOrNull { c -> FastPathRouter.similarity(q, c) } ?: 0.0
+            }
+            if (score > bestScore) {
+                bestScore = score
+                bestPkg = app.packageName
+            }
+        }
+        return if (bestScore >= 0.70) bestPkg else null
     }
 
     private fun buildAliases(label: String, pkg: String): List<String> = buildList {
         val lower = label.lowercase()
         if (lower.startsWith("google ")) {
             add(lower.removePrefix("google ").trim())
+        } else if (pkg.startsWith("com.google.android.") && lower.isNotBlank()) {
+            add("google $lower")
         }
         when {
             pkg.contains("maps") -> { add("maps"); add("google maps"); add("navigation") }
             pkg.contains("youtube") && !pkg.contains("music") -> { add("youtube"); add("yt") }
-            pkg.contains("chrome") -> { add("chrome"); add("browser") }
+            pkg.contains("chrome") -> { add("chrome"); add("google chrome"); add("browser") }
             pkg.contains("camera") -> { add("camera"); add("cam") }
-            pkg.contains("photos") -> { add("photos"); add("gallery") }
+            pkg.contains("photos") -> { add("photos"); add("google photos"); add("gallery") }
             pkg.contains("settings") -> { add("settings"); add("parametres") }
             pkg.contains("whatsapp") -> add("whatsapp")
             pkg.contains("telegram") -> add("telegram")
             pkg.contains("gmail") -> { add("gmail"); add("mail"); add("email") }
             pkg.contains("spotify") -> add("spotify")
-            pkg.contains("clock") || pkg.contains("deskclock") -> { add("clock"); add("alarm"); add("timer") }
+            pkg.contains("clock") || pkg.contains("deskclock") -> { add("clock"); add("google clock"); add("alarm"); add("timer") }
             pkg.contains("calculator") -> { add("calculator"); add("calc") }
-            pkg.contains("calendar") -> add("calendar")
+            pkg.contains("calendar") -> { add("calendar"); add("google calendar") }
         }
     }.distinct()
 }

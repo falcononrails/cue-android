@@ -1,16 +1,14 @@
 package com.skydive.pixel.agent
 
-import android.Manifest
 import android.content.Context
-import android.content.Intent
-import android.content.pm.PackageManager
-import androidx.core.content.ContextCompat
+import android.util.Log
 import com.skydive.pixel.accessibility.SetOfMarkAnnotator
 import com.skydive.pixel.accessibility.SkydiveAccessibilityService
 import com.skydive.pixel.ai.LiteRtVisionEngine
 import com.skydive.pixel.ai.LocalSpeechEngine
 import com.skydive.pixel.ai.ModelCatalog
 import com.skydive.pixel.ai.ModelDownloadManager
+import com.skydive.pixel.ai.ModelKind
 import com.skydive.pixel.ai.ModelSpec
 import com.skydive.pixel.ai.VoiceFeedbackEngine
 import com.skydive.pixel.core.ActionParser
@@ -22,6 +20,7 @@ import com.skydive.pixel.core.ExecutionStep
 import com.skydive.pixel.core.FastPathRouter
 import com.skydive.pixel.core.SafetyGuard
 import com.skydive.pixel.core.SafetyVerdict
+import com.skydive.pixel.core.ThemeMode
 import com.skydive.pixel.core.UiSnapshot
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -39,6 +38,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 class AgentOrchestrator private constructor(private val context: Context) {
 
+    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val appIndex = AppLauncherIndex(context)
     val downloadManager = ModelDownloadManager(context)
@@ -46,7 +46,6 @@ class AgentOrchestrator private constructor(private val context: Context) {
     val speechEngine = LocalSpeechEngine(context)
     private val tts = VoiceFeedbackEngine(context)
 
-    private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val _uiState = MutableStateFlow(loadInitialUiState())
     val uiState: StateFlow<AgentUiState> = _uiState.asStateFlow()
 
@@ -55,13 +54,22 @@ class AgentOrchestrator private constructor(private val context: Context) {
 
     private var activeJob: Job? = null
     private val cancelledFlag = AtomicBoolean(false)
+    private val sessionActive = AtomicBoolean(false)
 
     init {
         refreshInstalledModels()
-        // Mirror state updates directly to the floating accessibility overlay
         scope.launch {
             _uiState.collect { state ->
                 SkydiveAccessibilityService.getInstance()?.updateOverlayState(state)
+            }
+        }
+        // Auto-warm Parakeet STT & Gemma 4 Tensor G6 NPU in background for instant first command.
+        scope.launch {
+            val sttLabel = speechEngine.ensureLoaded(_uiState.value.activeSttModelId)
+            _uiState.update { it.copy(sttBackendLabel = sttLabel) }
+            val vlmSpec = ModelCatalog.findAnyInstalledVlm(context, _uiState.value.activeVlmModelId)
+            if (vlmSpec != null) {
+                loadVlmSilently(vlmSpec)
             }
         }
     }
@@ -76,9 +84,9 @@ class AgentOrchestrator private constructor(private val context: Context) {
             ModelCatalog.ID_PARAKEET_V3 in installed && _uiState.value.activeSttModelId == ModelCatalog.ID_PARAKEET_V3 ->
                 "Parakeet TDT v3"
             ModelCatalog.ID_MOONSHINE_TINY_EN in installed && _uiState.value.activeSttModelId == ModelCatalog.ID_MOONSHINE_TINY_EN ->
-                "Moonshine Tiny EN"
+                "Moonshine Tiny"
             ModelCatalog.ID_PARAKEET_V3 in installed -> "Parakeet TDT v3"
-            ModelCatalog.ID_MOONSHINE_TINY_EN in installed -> "Moonshine Tiny EN"
+            ModelCatalog.ID_MOONSHINE_TINY_EN in installed -> "Moonshine Tiny"
             else -> "Android Offline STT"
         }
         _uiState.update { it.copy(sttBackendLabel = sttLabel) }
@@ -87,15 +95,20 @@ class AgentOrchestrator private constructor(private val context: Context) {
     fun downloadModel(spec: ModelSpec) {
         if (downloadManager.isDownloading(spec.id)) return
         val job = scope.launch {
+            if (spec.kind == ModelKind.STT_SHERPA_ARCHIVE) {
+                val vadSpec = ModelCatalog.find(ModelCatalog.ID_SILERO_VAD)
+                if (vadSpec != null && !ModelCatalog.isInstalled(context, vadSpec)) {
+                    scope.launch {
+                        downloadManager.download(vadSpec)
+                        refreshInstalledModels()
+                    }
+                }
+            }
             val result = downloadManager.download(spec)
             refreshInstalledModels()
             if (result.isSuccess) {
-                logStep(
-                    transcript = "",
-                    route = ExecutionRoute.SYSTEM,
-                    summary = "Downloaded ${spec.title}",
-                    latencyMs = 0L,
-                )
+                logStep("", ExecutionRoute.SYSTEM, "Downloaded ${spec.title}", 0L)
+                activateModel(spec)
             }
         }
         downloadManager.registerJob(spec.id, job)
@@ -109,51 +122,56 @@ class AgentOrchestrator private constructor(private val context: Context) {
         scope.launch {
             if (spec.id == _uiState.value.activeVlmModelId) {
                 visionEngine.unload()
-                _uiState.update { it.copy(activeBackendLabel = "Not loaded") }
+                _uiState.update { it.copy(activeBackendLabel = "Not loaded", vlmLoading = false) }
             }
             downloadManager.delete(spec)
             refreshInstalledModels()
-        }
-    }
-
-    fun preloadVlm(spec: ModelSpec) {
-        scope.launch {
-            _uiState.update {
-                it.copy(
-                    status = AgentStatus.THINKING_NPU,
-                    statusMessage = "Loading ${spec.title}…",
-                    activeVlmModelId = spec.id,
-                )
-            }
-            val result = visionEngine.ensureLoaded(spec)
-            if (result.isSuccess) {
-                val backend = result.getOrThrow()
-                _uiState.update {
-                    it.copy(
-                        status = AgentStatus.IDLE,
-                        activeBackendLabel = backend,
-                        statusMessage = "Loaded on $backend",
-                    )
-                }
-                logStep("", ExecutionRoute.SYSTEM, "Loaded ${spec.title} on $backend", 0L)
-            } else {
-                val err = result.exceptionOrNull()?.message ?: "Failed to load model"
-                _uiState.update {
-                    it.copy(
-                        status = AgentStatus.ERROR,
-                        activeBackendLabel = "Load failed",
-                        lastError = err,
-                        statusMessage = err,
-                    )
+            if (spec.kind == ModelKind.VLM_LITERT) {
+                ModelCatalog.findAnyInstalledVlm(context, "")?.let { activateModel(it) }
+            } else if (spec.kind == ModelKind.STT_SHERPA_ARCHIVE) {
+                val nextStt = ModelCatalog.findAnyInstalledStt(context, "")
+                if (nextStt != null) {
+                    activateModel(nextStt)
+                } else {
+                    speechEngine.ensureLoaded("")
+                    refreshInstalledModels()
                 }
             }
         }
     }
 
-    fun unloadVlm() {
-        scope.launch {
-            visionEngine.unload()
-            _uiState.update { it.copy(activeBackendLabel = "Not loaded", statusMessage = "Model unloaded") }
+    fun activateModel(spec: ModelSpec) {
+        when (spec.kind) {
+            ModelKind.VLM_LITERT -> {
+                _uiState.update { it.copy(activeVlmModelId = spec.id) }
+                prefs.edit().putString(KEY_ACTIVE_VLM_ID, spec.id).apply()
+                scope.launch { loadVlmSilently(spec) }
+            }
+
+            ModelKind.STT_SHERPA_ARCHIVE -> {
+                _uiState.update { it.copy(activeSttModelId = spec.id) }
+                prefs.edit().putString(KEY_ACTIVE_STT_ID, spec.id).apply()
+                refreshInstalledModels()
+                scope.launch {
+                    val label = speechEngine.ensureLoaded(spec.id)
+                    _uiState.update { it.copy(sttBackendLabel = label) }
+                }
+            }
+
+            ModelKind.VAD_ONNX -> Unit
+        }
+    }
+
+    private suspend fun loadVlmSilently(spec: ModelSpec) {
+        _uiState.update { it.copy(vlmLoading = true, activeVlmModelId = spec.id) }
+        val result = visionEngine.ensureLoaded(spec)
+        if (result.isSuccess) {
+            val backend = result.getOrThrow()
+            _uiState.update { it.copy(vlmLoading = false, activeBackendLabel = backend) }
+            logStep("", ExecutionRoute.SYSTEM, "Ready: ${spec.title} ($backend)", 0L)
+        } else {
+            val err = result.exceptionOrNull()?.message ?: "Failed to load model"
+            _uiState.update { it.copy(vlmLoading = false, activeBackendLabel = "Load failed", lastError = err) }
         }
     }
 
@@ -163,75 +181,28 @@ class AgentOrchestrator private constructor(private val context: Context) {
         SkydiveAccessibilityService.getInstance()?.setOverlayVisible(visible)
     }
 
-    fun setBackgroundServiceEnabled(enabled: Boolean) {
-        if (enabled && ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            _uiState.update {
-                it.copy(
-                    backgroundServiceEnabled = false,
-                    status = AgentStatus.ERROR,
-                    lastError = "Allow Microphone permission before starting background mic notification.",
-                    statusMessage = "Mic permission required",
-                )
-            }
-            return
-        }
-        _uiState.update { it.copy(backgroundServiceEnabled = enabled) }
-        val intent = Intent(context, VoiceAgentForegroundService::class.java)
-        try {
-            if (enabled) {
-                intent.action = VoiceAgentForegroundService.ACTION_START
-                context.startForegroundService(intent)
-            } else {
-                intent.action = VoiceAgentForegroundService.ACTION_STOP
-                context.startService(intent)
-            }
-        } catch (t: Throwable) {
-            _uiState.update {
-                it.copy(
-                    backgroundServiceEnabled = false,
-                    status = AgentStatus.ERROR,
-                    lastError = t.message ?: "Unable to start background service",
-                    statusMessage = "Service error",
-                )
-            }
-        }
-    }
-
     fun setAutoSpeak(enabled: Boolean) {
         _uiState.update { it.copy(autoSpeak = enabled) }
         prefs.edit().putBoolean(KEY_AUTO_SPEAK, enabled).apply()
     }
 
-    fun setThinkingEnabled(enabled: Boolean) {
-        _uiState.update { it.copy(thinkingEnabled = enabled) }
-        prefs.edit().putBoolean(KEY_THINKING_ENABLED, enabled).apply()
+    fun setThemeMode(mode: ThemeMode) {
+        _uiState.update { it.copy(themeMode = mode) }
+        prefs.edit().putString(KEY_THEME_MODE, mode.name).apply()
     }
 
-    fun setSendCountdownMs(ms: Long) {
-        val clamped = ms.coerceIn(1000L, 5000L)
-        _uiState.update { it.copy(sendCountdownMs = clamped) }
-        prefs.edit().putLong(KEY_SEND_COUNTDOWN_MS, clamped).apply()
-    }
-
-    fun selectVlmModel(modelId: String) {
-        _uiState.update { it.copy(activeVlmModelId = modelId) }
-        prefs.edit().putString(KEY_ACTIVE_VLM_ID, modelId).apply()
-    }
-
-    fun selectSttModel(modelId: String) {
-        _uiState.update { it.copy(activeSttModelId = modelId) }
-        prefs.edit().putString(KEY_ACTIVE_STT_ID, modelId).apply()
-        refreshInstalledModels()
+    fun setPureBlack(enabled: Boolean) {
+        _uiState.update { it.copy(pureBlack = enabled) }
+        prefs.edit().putBoolean(KEY_PURE_BLACK, enabled).apply()
     }
 
     fun toggleVoiceCapture() {
-        val current = _uiState.value.status
-        if (current == AgentStatus.LISTENING) {
-            speechEngine.requestStopListening()
-            return
-        }
-        if (current == AgentStatus.COUNTDOWN || current == AgentStatus.THINKING_NPU || current == AgentStatus.FAST_PATH) {
-            stopNow("Cancelled by tap")
+        if (sessionActive.get() || _uiState.value.status == AgentStatus.LISTENING ||
+            _uiState.value.status == AgentStatus.COUNTDOWN ||
+            _uiState.value.status == AgentStatus.THINKING_NPU ||
+            _uiState.value.status == AgentStatus.FAST_PATH
+        ) {
+            stopNow("Stopped")
             return
         }
         startVoiceCommand()
@@ -240,11 +211,13 @@ class AgentOrchestrator private constructor(private val context: Context) {
     fun startVoiceCommand() {
         cancelRunningJob()
         cancelledFlag.set(false)
+        sessionActive.set(true)
         tts.stop()
 
         activeJob = scope.launch {
             _uiState.update {
                 it.copy(
+                    listeningSessionActive = true,
                     status = AgentStatus.LISTENING,
                     transcript = "",
                     activeAnswer = "",
@@ -253,53 +226,59 @@ class AgentOrchestrator private constructor(private val context: Context) {
                 )
             }
             try {
-                val stt = speechEngine.listenOnce(
-                    preferredSttId = _uiState.value.activeSttModelId,
-                    onPartialState = { msg ->
-                        _uiState.update {
-                            it.copy(
-                                status = if (msg.startsWith("Transcribing")) AgentStatus.TRANSCRIBING else it.status,
-                                statusMessage = msg,
-                            )
-                        }
-                    },
-                )
-                _uiState.update { it.copy(sttBackendLabel = stt.engineLabel) }
-                if (stt.text.isBlank()) {
-                    _uiState.update { it.copy(status = AgentStatus.IDLE, statusMessage = "No speech detected") }
-                    return@launch
+                while (sessionActive.get() && !cancelledFlag.get()) {
+                    _uiState.update {
+                        it.copy(
+                            listeningSessionActive = true,
+                            status = AgentStatus.LISTENING,
+                            statusMessage = "Listening…",
+                        )
+                    }
+                    val stt = speechEngine.listenOnce(
+                        preferredSttId = _uiState.value.activeSttModelId,
+                        maxDurationMs = 20_000L,
+                        onPartialState = { msg ->
+                            _uiState.update {
+                                it.copy(
+                                    status = if (msg.startsWith("Transcribing")) AgentStatus.TRANSCRIBING else it.status,
+                                    statusMessage = msg,
+                                )
+                            }
+                        },
+                    )
+                    _uiState.update { it.copy(sttBackendLabel = stt.engineLabel) }
+                    if (!sessionActive.get() || cancelledFlag.get()) break
+                    if (stt.text.isBlank()) continue
+                    if (FastPathRouter.isStopCommand(stt.text)) {
+                        stopNow("Stopped by voice")
+                        return@launch
+                    }
+                    processCommand(stt.text, sttLatencyMs = stt.latencyMs)
+                    if (!sessionActive.get() || cancelledFlag.get()) break
+                    delay(250L)
                 }
-                processCommand(stt.text, sttLatencyMs = stt.latencyMs)
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
+                sessionActive.set(false)
                 _uiState.update {
                     it.copy(
+                        listeningSessionActive = false,
                         status = AgentStatus.ERROR,
                         lastError = t.message ?: "Voice capture error",
                         statusMessage = "Mic error",
                     )
                 }
+            } finally {
+                if (!sessionActive.get()) {
+                    _uiState.update { it.copy(listeningSessionActive = false) }
+                }
             }
         }
     }
 
-    fun submitTextCommand(text: String) {
-        val trimmed = text.trim()
-        if (trimmed.isEmpty()) return
-        if (FastPathRouter.isStopCommand(trimmed)) {
-            stopNow("Voice/text STOP received")
-            return
-        }
-        cancelRunningJob()
-        cancelledFlag.set(false)
-        tts.stop()
-        activeJob = scope.launch {
-            processCommand(trimmed, sttLatencyMs = null)
-        }
-    }
-
     fun stopNow(reason: String = "Stopped") {
+        sessionActive.set(false)
         cancelledFlag.set(true)
         speechEngine.requestStopListening()
         visionEngine.cancelActiveInference()
@@ -308,6 +287,7 @@ class AgentOrchestrator private constructor(private val context: Context) {
         activeJob = null
         _uiState.update {
             it.copy(
+                listeningSessionActive = false,
                 status = AgentStatus.IDLE,
                 statusMessage = reason,
                 countdownRemainingMs = 0L,
@@ -324,7 +304,7 @@ class AgentOrchestrator private constructor(private val context: Context) {
                 transcript = transcript,
                 activeAnswer = "",
                 status = AgentStatus.FAST_PATH,
-                statusMessage = "Checking screen layout…",
+                statusMessage = "Acting…",
                 lastError = "",
             )
         }
@@ -352,19 +332,25 @@ class AgentOrchestrator private constructor(private val context: Context) {
                 )
             ) {
                 ExecutionOutcome.EXECUTED -> {
-                    if (_uiState.value.status == AgentStatus.FAST_PATH) {
-                        _uiState.update { it.copy(status = AgentStatus.IDLE, statusMessage = "Done") }
+                    val elapsed = System.currentTimeMillis() - startMs
+                    Log.i("SkydivePixel", "FastPath '${routed.javaClass.simpleName}' in ${elapsed}ms")
+                    _uiState.update {
+                        it.copy(
+                            status = AgentStatus.IDLE,
+                            statusMessage = "Done",
+                            lastActionTitle = describeAction(routed),
+                            lastActionMeta = "instant · $elapsed ms",
+                        )
                     }
                     return
                 }
                 ExecutionOutcome.BLOCKED, ExecutionOutcome.CANCELLED -> return
                 ExecutionOutcome.FAILED -> {
-                    // Fall through to Gemma 4 Vision if fast-path tap/type failed on live UI
+                    Log.w("SkydivePixel", "FastPath failed for '$transcript' -> escalating")
                 }
             }
         }
 
-        // Escalate to Gemma 4 Tensor G6 NPU Vision loop
         runVisionLoop(
             goal = transcript,
             service = service,
@@ -380,21 +366,28 @@ class AgentOrchestrator private constructor(private val context: Context) {
         overallStartMs: Long,
     ) {
         if (service == null) {
-            val msg = "Enable Skydive Accessibility Service to read and control the screen."
+            val msg = "Enable Skydive Accessibility service."
             _uiState.update { it.copy(status = AgentStatus.ERROR, lastError = msg, statusMessage = msg) }
             return
         }
 
         val vlmSpec = ModelCatalog.findAnyInstalledVlm(context, _uiState.value.activeVlmModelId)
         if (vlmSpec == null) {
-            val msg = "Download Gemma 4 E2B (Tensor G6 NPU) in Models to enable vision & visual Q&A."
-            _uiState.update { it.copy(status = AgentStatus.ERROR, lastError = msg, statusMessage = "VLM not downloaded") }
+            val msg = "Download Gemma 4 E2B in Models."
+            _uiState.update { it.copy(status = AgentStatus.ERROR, lastError = msg, statusMessage = msg) }
             logStep(goal, ExecutionRoute.VISION_NPU, "VLM missing", System.currentTimeMillis() - overallStartMs, sttLatencyMs, msg)
             return
         }
 
+        val visualQa = FastPathRouter.isVisualQuestionCommand(goal)
+        val multiStep = !visualQa && FastPathRouter.isMultiStepGoal(goal)
         val stepHistory = mutableListOf<String>()
-        val maxSteps = 6
+        val maxSteps = when {
+            visualQa -> 1
+            multiStep -> 4
+            else -> 2
+        }
+        var lastActionDesc: String? = null
 
         for (stepIdx in 1..maxSteps) {
             if (cancelledFlag.get()) return
@@ -402,7 +395,7 @@ class AgentOrchestrator private constructor(private val context: Context) {
             _uiState.update {
                 it.copy(
                     status = AgentStatus.THINKING_NPU,
-                    statusMessage = "Step $stepIdx: analyzing screen on NPU…",
+                    statusMessage = "Thinking…",
                 )
             }
 
@@ -410,25 +403,26 @@ class AgentOrchestrator private constructor(private val context: Context) {
             val snapshot = service.captureUiSnapshot()
             val bitmap = service.captureScreenshotBitmap()
             if (bitmap == null) {
-                val msg = "Screen capture failed (Android blocked screenshot on this screen?)."
+                val msg = "Screen capture blocked on this screen."
                 _uiState.update { it.copy(status = AgentStatus.ERROR, lastError = msg, statusMessage = msg) }
                 return
             }
 
             val jpegBytes = try {
-                SetOfMarkAnnotator.annotateToJpeg(bitmap, snapshot, drawBadges = true)
+                SetOfMarkAnnotator.annotateToJpeg(bitmap, snapshot, drawBadges = !visualQa)
             } finally {
                 bitmap.recycle()
             }
 
-            val uiSummary = snapshot.toCompactPromptString(maxNodes = 70)
+            val uiSummary = if (visualQa) "" else snapshot.toCompactPromptString(maxNodes = 35)
             val result = visionEngine.analyzeScreenAndDecide(
                 spec = vlmSpec,
                 goal = goal,
                 screenshotJpeg = jpegBytes,
                 uiTreeSummary = uiSummary,
                 stepHistory = stepHistory,
-                thinkingEnabled = _uiState.value.thinkingEnabled,
+                visualTokenBudget = if (visualQa) 280 else 140,
+                isVisualQa = visualQa,
             )
 
             if (cancelledFlag.get()) return
@@ -450,7 +444,9 @@ class AgentOrchestrator private constructor(private val context: Context) {
                         it.copy(
                             status = if (it.autoSpeak) AgentStatus.SPEAKING else AgentStatus.IDLE,
                             activeAnswer = action.text,
-                            statusMessage = "${visionRes.backendLabel} • ${visionRes.latencyMs}ms",
+                            lastActionTitle = action.text.take(44),
+                            lastActionMeta = "NPU · ${visionRes.latencyMs} ms",
+                            statusMessage = action.text,
                         )
                     }
                     logStep(
@@ -462,8 +458,7 @@ class AgentOrchestrator private constructor(private val context: Context) {
                         detail = visionRes.backendLabel,
                     )
                     if (_uiState.value.autoSpeak) {
-                        tts.speak(action.text)
-                        delay(1500L)
+                        tts.speakAndAwait(action.text)
                         if (_uiState.value.status == AgentStatus.SPEAKING) {
                             _uiState.update { it.copy(status = AgentStatus.IDLE) }
                         }
@@ -476,10 +471,11 @@ class AgentOrchestrator private constructor(private val context: Context) {
                         it.copy(
                             status = AgentStatus.IDLE,
                             activeAnswer = action.summary,
-                            statusMessage = action.summary,
+                            lastActionTitle = action.summary.take(44),
+                            lastActionMeta = "NPU · ${visionRes.latencyMs} ms",
                         )
                     }
-                    logStep(goal, ExecutionRoute.VISION_NPU, "Done: ${action.summary}", visionRes.latencyMs, if (stepIdx == 1) sttLatencyMs else null, visionRes.backendLabel)
+                    logStep(goal, ExecutionRoute.VISION_NPU, action.summary, visionRes.latencyMs, if (stepIdx == 1) sttLatencyMs else null, visionRes.backendLabel)
                     return
                 }
 
@@ -489,6 +485,12 @@ class AgentOrchestrator private constructor(private val context: Context) {
                 }
 
                 else -> {
+                    val desc = describeAction(action)
+                    if (desc == lastActionDesc) {
+                        _uiState.update { it.copy(status = AgentStatus.IDLE, statusMessage = desc) }
+                        return
+                    }
+                    lastActionDesc = desc
                     val outcome = executeWithSafety(
                         action = action,
                         snapshot = snapshot,
@@ -501,13 +503,28 @@ class AgentOrchestrator private constructor(private val context: Context) {
                     if (outcome == ExecutionOutcome.BLOCKED || outcome == ExecutionOutcome.CANCELLED) {
                         return
                     }
-                    stepHistory.add(describeAction(action))
-                    delay(500L) // Let UI settle before next step
+                    if (outcome == ExecutionOutcome.EXECUTED && !multiStep) {
+                        _uiState.update {
+                            it.copy(
+                                status = AgentStatus.IDLE,
+                                lastActionTitle = desc,
+                                lastActionMeta = "NPU · ${visionRes.latencyMs} ms",
+                            )
+                        }
+                        return
+                    }
+                    if (outcome == ExecutionOutcome.FAILED && action is AgentAction.LaunchApp) {
+                        val msg = "App not found: ${action.appName}"
+                        _uiState.update { it.copy(status = AgentStatus.ERROR, lastError = msg, statusMessage = msg) }
+                        return
+                    }
+                    stepHistory.add(desc)
+                    delay(300L)
                 }
             }
         }
 
-        _uiState.update { it.copy(status = AgentStatus.IDLE, statusMessage = "Reached step limit") }
+        _uiState.update { it.copy(status = AgentStatus.IDLE, statusMessage = "Done") }
     }
 
     private enum class ExecutionOutcome {
@@ -533,25 +550,32 @@ class AgentOrchestrator private constructor(private val context: Context) {
 
         val safety = SafetyGuard.evaluate(action, snapshot, userCommand)
         if (safety.verdict == SafetyVerdict.BLOCK_PAYMENT) {
+            when (action) {
+                is AgentAction.TapNode -> service?.showBlockedFeedback(action.nodeId, null, null, snapshot)
+                is AgentAction.TapCoordinate -> service?.showBlockedFeedback(null, action.normX, action.normY, snapshot)
+                else -> service?.showBlockedFeedback(null, null, null, snapshot)
+            }
             val latency = System.currentTimeMillis() - startMs
             _uiState.update {
                 it.copy(
                     status = AgentStatus.BLOCKED,
                     statusMessage = safety.reason,
                     activeAnswer = safety.reason,
+                    lastActionTitle = "Payment blocked",
+                    lastActionMeta = safety.targetLabel,
                 )
             }
-            logStep(userCommand, ExecutionRoute.SAFETY, "BLOCKED: ${safety.targetLabel}", latency, sttLatencyMs, safety.reason)
+            logStep(userCommand, ExecutionRoute.SAFETY, "Blocked: ${safety.targetLabel}", latency, sttLatencyMs, safety.reason)
             if (_uiState.value.autoSpeak) {
-                tts.speak("Blocked. I cannot perform payments or purchases.")
+                tts.speakAndAwait("Blocked. I cannot perform payments or purchases.")
             }
             return ExecutionOutcome.BLOCKED
         }
 
         if (safety.verdict == SafetyVerdict.CONFIRM_BEFORE_ACTION) {
-            val allowed = runInterruptibleCountdown(safety.targetLabel, _uiState.value.sendCountdownMs)
+            val allowed = runInterruptibleCountdown(safety.targetLabel, SEND_COUNTDOWN_MS)
             if (!allowed) {
-                logStep(userCommand, ExecutionRoute.SAFETY, "CANCELLED before sending: ${safety.targetLabel}", System.currentTimeMillis() - startMs, sttLatencyMs)
+                logStep(userCommand, ExecutionRoute.SAFETY, "Cancelled: ${safety.targetLabel}", System.currentTimeMillis() - startMs, sttLatencyMs)
                 return ExecutionOutcome.CANCELLED
             }
         }
@@ -559,7 +583,7 @@ class AgentOrchestrator private constructor(private val context: Context) {
         val ok = when (action) {
             is AgentAction.LaunchApp -> {
                 val pkg = action.packageName.ifBlank { appIndex.findBestPackageByName(action.appName).orEmpty() }
-                if (pkg.isNotBlank()) appIndex.launch(pkg) else false
+                if (pkg.isNotBlank()) appIndex.launch(pkg, service ?: context) else false
             }
 
             is AgentAction.Navigate -> service?.executeGlobalNavigation(action.target) == true
@@ -572,15 +596,18 @@ class AgentOrchestrator private constructor(private val context: Context) {
 
         val latency = System.currentTimeMillis() - startMs
         if (ok) {
-            logStep(userCommand, route, describeAction(action), latency, sttLatencyMs, if (route == ExecutionRoute.FAST_PATH) "Zero-model UI tree" else _uiState.value.activeBackendLabel)
+            logStep(
+                userCommand,
+                route,
+                describeAction(action),
+                latency,
+                sttLatencyMs,
+                if (route == ExecutionRoute.FAST_PATH) "instant" else _uiState.value.activeBackendLabel,
+            )
         }
         return if (ok) ExecutionOutcome.EXECUTED else ExecutionOutcome.FAILED
     }
 
-    /**
-     * Gives the user a live countdown window before sending messages, posting, deleting, or calling.
-     * Saying "stop" / "cancel" OR tapping the overlay STOP button aborts before the tap fires.
-     */
     private suspend fun runInterruptibleCountdown(targetLabel: String, totalMs: Long): Boolean {
         val aborted = AtomicBoolean(false)
         _uiState.update {
@@ -589,11 +616,10 @@ class AgentOrchestrator private constructor(private val context: Context) {
                 pendingSendLabel = targetLabel,
                 countdownTotalMs = totalMs,
                 countdownRemainingMs = totalMs,
-                statusMessage = "Say STOP to cancel \"$targetLabel\"",
+                statusMessage = "Say stop to cancel",
             )
         }
 
-        // Listen concurrently for "stop" / "cancel"
         val stopListener = scope.async {
             try {
                 val heard = speechEngine.listenOnce(
@@ -624,7 +650,7 @@ class AgentOrchestrator private constructor(private val context: Context) {
                     status = AgentStatus.IDLE,
                     countdownRemainingMs = 0L,
                     pendingSendLabel = "",
-                    statusMessage = "Cancelled before sending",
+                    statusMessage = "Cancelled",
                 )
             }
             return false
@@ -635,18 +661,18 @@ class AgentOrchestrator private constructor(private val context: Context) {
     }
 
     private fun describeAction(action: AgentAction): String = when (action) {
-        is AgentAction.TapNode -> "Tap \"${action.label.ifBlank { "#${action.nodeId}" }}\""
-        is AgentAction.TapCoordinate -> "Tap (${action.normX}, ${action.normY}) ${action.reason}".trim()
-        is AgentAction.TypeText -> "Type \"${action.text}\"${if (action.submit) " + Enter" else ""}"
-        is AgentAction.Scroll -> "Scroll ${action.direction.name.lowercase()}"
-        is AgentAction.Navigate -> "Navigate ${action.target.name.lowercase()}"
-        is AgentAction.LaunchApp -> "Open ${action.appName}"
+        is AgentAction.TapNode -> "Tapped ${action.label.ifBlank { "#${action.nodeId}" }}"
+        is AgentAction.TapCoordinate -> action.reason.ifBlank { "Tapped screen" }
+        is AgentAction.TypeText -> "Typed \"${action.text}\""
+        is AgentAction.Scroll -> "Scrolled ${action.direction.name.lowercase()}"
+        is AgentAction.Navigate -> "Went ${action.target.name.lowercase()}"
+        is AgentAction.LaunchApp -> "Opened ${action.appName}"
         is AgentAction.Answer -> action.text
         is AgentAction.Done -> action.summary
-        is AgentAction.Wait -> "Wait ${action.ms}ms"
+        is AgentAction.Wait -> "Waited ${action.ms}ms"
         is AgentAction.Blocked -> "Blocked: ${action.reason}"
-        is AgentAction.EscalateToVision -> "Escalate: ${action.reason}"
-        is AgentAction.Stop -> "Stop"
+        is AgentAction.EscalateToVision -> action.reason
+        is AgentAction.Stop -> "Stopped"
     }
 
     private fun logStep(
@@ -665,7 +691,7 @@ class AgentOrchestrator private constructor(private val context: Context) {
             sttLatencyMs = sttLatencyMs,
             detail = detail,
         )
-        _uiState.update { it.copy(history = (listOf(step) + it.history).take(40)) }
+        _uiState.update { it.copy(history = (listOf(step) + it.history).take(25)) }
     }
 
     private fun cancelRunningJob() {
@@ -675,25 +701,30 @@ class AgentOrchestrator private constructor(private val context: Context) {
         activeJob = null
     }
 
-    private fun loadInitialUiState(): AgentUiState = AgentUiState(
-        overlayVisible = prefs.getBoolean(KEY_OVERLAY_VISIBLE, true),
-        autoSpeak = prefs.getBoolean(KEY_AUTO_SPEAK, true),
-        thinkingEnabled = prefs.getBoolean(KEY_THINKING_ENABLED, false),
-        sendCountdownMs = prefs.getLong(KEY_SEND_COUNTDOWN_MS, 2500L).coerceIn(1000L, 5000L),
-        activeVlmModelId = prefs.getString(KEY_ACTIVE_VLM_ID, ModelCatalog.ID_GEMMA4_E2B_G6)
-            ?: ModelCatalog.ID_GEMMA4_E2B_G6,
-        activeSttModelId = prefs.getString(KEY_ACTIVE_STT_ID, ModelCatalog.ID_PARAKEET_V3)
-            ?: ModelCatalog.ID_PARAKEET_V3,
-    )
+    private fun loadInitialUiState(): AgentUiState {
+        val savedTheme = prefs.getString(KEY_THEME_MODE, ThemeMode.SYSTEM.name)
+        val themeMode = ThemeMode.entries.firstOrNull { it.name == savedTheme } ?: ThemeMode.SYSTEM
+        return AgentUiState(
+            overlayVisible = prefs.getBoolean(KEY_OVERLAY_VISIBLE, true),
+            autoSpeak = prefs.getBoolean(KEY_AUTO_SPEAK, true),
+            activeVlmModelId = prefs.getString(KEY_ACTIVE_VLM_ID, ModelCatalog.ID_GEMMA4_E2B_G6)
+                ?: ModelCatalog.ID_GEMMA4_E2B_G6,
+            activeSttModelId = prefs.getString(KEY_ACTIVE_STT_ID, ModelCatalog.ID_PARAKEET_V3)
+                ?: ModelCatalog.ID_PARAKEET_V3,
+            themeMode = themeMode,
+            pureBlack = prefs.getBoolean(KEY_PURE_BLACK, false),
+        )
+    }
 
     companion object {
         private const val PREFS_NAME = "skydive_prefs"
         private const val KEY_OVERLAY_VISIBLE = "overlay_visible"
         private const val KEY_AUTO_SPEAK = "auto_speak"
-        private const val KEY_THINKING_ENABLED = "thinking_enabled"
-        private const val KEY_SEND_COUNTDOWN_MS = "send_countdown_ms"
         private const val KEY_ACTIVE_VLM_ID = "active_vlm_id"
         private const val KEY_ACTIVE_STT_ID = "active_stt_id"
+        private const val KEY_THEME_MODE = "theme_mode"
+        private const val KEY_PURE_BLACK = "pure_black"
+        private const val SEND_COUNTDOWN_MS = 2500L
 
         @Volatile
         private var instance: AgentOrchestrator? = null

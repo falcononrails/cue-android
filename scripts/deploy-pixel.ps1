@@ -29,7 +29,6 @@ try {
     if ($LASTEXITCODE -ne 0) { throw "adb install failed" }
 
     & $adb shell pm grant com.skydive.pixel android.permission.RECORD_AUDIO 2>$null
-    & $adb shell pm grant com.skydive.pixel android.permission.POST_NOTIFICATIONS 2>$null
     & $adb shell am start -n com.skydive.pixel/.ui.MainActivity
 
     Write-Host ""
