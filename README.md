@@ -1,6 +1,6 @@
 # Skydive Pixel
 
-Talk to your Pixel 11 Pro and let it drive the screen — completely offline, with no cloud API and no root. Nothing leaves the phone.
+Talk to your Pixel 11 Pro and let it drive the screen, completely offline, with no cloud API and no root. Nothing leaves the phone.
 
 Built after seeing Paolo Rosson's local Skydive demo, adapted to run directly on Tensor G6 with Google's LiteRT-LM NPU runtime and faster local speech recognition.
 
