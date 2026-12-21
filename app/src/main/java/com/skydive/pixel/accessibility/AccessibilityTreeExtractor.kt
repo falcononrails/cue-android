@@ -1,0 +1,157 @@
+package com.skydive.pixel.accessibility
+
+import android.graphics.Rect
+import android.os.Build
+import android.view.accessibility.AccessibilityNodeInfo
+import com.skydive.pixel.core.UiNode
+import com.skydive.pixel.core.UiSnapshot
+
+object AccessibilityTreeExtractor {
+
+    private const val MAX_NODES = 120
+    private const val MIN_SIZE_PX = 16
+
+    fun extract(
+        root: AccessibilityNodeInfo?,
+        screenWidth: Int,
+        screenHeight: Int,
+        ignoredPackage: String,
+    ): UiSnapshot {
+        if (root == null) {
+            return UiSnapshot(
+                packageName = "",
+                screenWidth = screenWidth,
+                screenHeight = screenHeight,
+                nodes = emptyList(),
+            )
+        }
+
+        val activePkg = root.packageName?.toString().orEmpty()
+        val collected = mutableListOf<UiNode>()
+        val seenKeys = mutableSetOf<String>()
+        var nextId = 1
+
+        fun walk(node: AccessibilityNodeInfo?) {
+            if (node == null || collected.size >= MAX_NODES) return
+            val pkg = node.packageName?.toString().orEmpty()
+            if (pkg == ignoredPackage) return
+
+            if (node.isVisibleToUser) {
+                val rect = Rect()
+                node.getBoundsInScreen(rect)
+                val inScreen = rect.right > 0 && rect.bottom > 0 &&
+                    rect.left < screenWidth && rect.top < screenHeight &&
+                    rect.width() >= MIN_SIZE_PX && rect.height() >= MIN_SIZE_PX
+
+                if (inScreen) {
+                    val text = node.text?.toString()?.trim().orEmpty()
+                    val desc = node.contentDescription?.toString()?.trim().orEmpty()
+                    val hint = node.hintText?.toString()?.trim().orEmpty()
+                    val isEditable = node.isEditable
+                    val isClickable = node.isClickable
+                    val isScrollable = node.isScrollable
+
+                    val hasMeaning = text.isNotEmpty() || desc.isNotEmpty() || hint.isNotEmpty() || isEditable
+                    val useful = hasMeaning || isClickable || isScrollable
+
+                    if (useful) {
+                        val effectiveLabel = text.ifEmpty { desc }.ifEmpty { hint }
+                        // Deduplicate identical label at nearly identical bounds (common in Compose wrappers)
+                        val dedupKey = "${effectiveLabel.lowercase()}|${rect.left / 12}|${rect.top / 12}|${rect.right / 12}|${rect.bottom / 12}|$isClickable|$isEditable"
+                        if (effectiveLabel.isEmpty() && !isEditable && !isScrollable) {
+                            // Skip empty unlabeled clickable containers unless they have no labeled child
+                        } else if (seenKeys.add(dedupKey)) {
+                            collected.add(
+                                UiNode(
+                                    id = nextId++,
+                                    text = text,
+                                    contentDescription = desc,
+                                    hintText = hint,
+                                    className = node.className?.toString().orEmpty(),
+                                    packageName = pkg,
+                                    viewId = node.viewIdResourceName.orEmpty(),
+                                    boundsLeft = rect.left.coerceAtLeast(0),
+                                    boundsTop = rect.top.coerceAtLeast(0),
+                                    boundsRight = rect.right.coerceAtMost(screenWidth),
+                                    boundsBottom = rect.bottom.coerceAtMost(screenHeight),
+                                    clickable = isClickable,
+                                    editable = isEditable,
+                                    scrollable = isScrollable,
+                                    checked = if (Build.VERSION.SDK_INT >= 36) {
+                                        node.checked == AccessibilityNodeInfo.CHECKED_STATE_TRUE
+                                    } else {
+                                        @Suppress("DEPRECATION")
+                                        node.isChecked
+                                    },
+                                    enabled = node.isEnabled,
+                                ),
+                            )
+                        }
+                    }
+                }
+            }
+
+            val childCount = node.childCount
+            for (i in 0 until childCount) {
+                if (collected.size >= MAX_NODES) break
+                val child = try {
+                    node.getChild(i)
+                } catch (_: Exception) {
+                    null
+                }
+                if (child != null) {
+                    walk(child)
+                }
+            }
+        }
+
+        walk(root)
+
+        return UiSnapshot(
+            packageName = activePkg,
+            screenWidth = screenWidth,
+            screenHeight = screenHeight,
+            nodes = collected,
+        )
+    }
+
+    /**
+     * Finds the live [AccessibilityNodeInfo] whose bounds best match the target [UiNode].
+     */
+    fun findMatchingLiveNode(root: AccessibilityNodeInfo?, target: UiNode): AccessibilityNodeInfo? {
+        if (root == null) return null
+        val rect = Rect()
+
+        fun search(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
+            if (node == null || !node.isVisibleToUser) return null
+            node.getBoundsInScreen(rect)
+            val boundsMatch = kotlin.math.abs(rect.left - target.boundsLeft) <= 8 &&
+                kotlin.math.abs(rect.top - target.boundsTop) <= 8 &&
+                kotlin.math.abs(rect.right - target.boundsRight) <= 8 &&
+                kotlin.math.abs(rect.bottom - target.boundsBottom) <= 8
+
+            if (boundsMatch) {
+                val label = node.text?.toString()?.trim().orEmpty()
+                    .ifEmpty { node.contentDescription?.toString()?.trim().orEmpty() }
+                if (target.displayLabel().isEmpty() || label.equals(target.displayLabel(), ignoreCase = true) ||
+                    node.isEditable == target.editable
+                ) {
+                    return node
+                }
+            }
+
+            for (i in 0 until node.childCount) {
+                val child = try {
+                    node.getChild(i)
+                } catch (_: Exception) {
+                    null
+                }
+                val found = search(child)
+                if (found != null) return found
+            }
+            return null
+        }
+
+        return search(root)
+    }
+}

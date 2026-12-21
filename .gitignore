@@ -1,0 +1,27 @@
+# Build & IDE
+.gradle/
+build/
+**/build/
+local.properties
+.idea/
+*.iml
+captures/
+.externalNativeBuild/
+.cxx/
+
+# Large binaries & downloaded models (use scripts/setup-deps.ps1 and scripts/push-models.ps1)
+app/libs/*.aar
+*.litertlm
+*.onnx
+*.tar.bz2
+*.part
+models/
+
+# Keystores & secrets
+*.jks
+*.keystore
+keystore.properties
+
+# OS
+.DS_Store
+Thumbs.db

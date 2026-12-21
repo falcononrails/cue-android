@@ -1,0 +1,147 @@
+package com.skydive.pixel.core
+
+data class UiNode(
+    val id: Int,
+    val text: String = "",
+    val contentDescription: String = "",
+    val hintText: String = "",
+    val className: String = "",
+    val packageName: String = "",
+    val viewId: String = "",
+    val boundsLeft: Int = 0,
+    val boundsTop: Int = 0,
+    val boundsRight: Int = 0,
+    val boundsBottom: Int = 0,
+    val clickable: Boolean = false,
+    val editable: Boolean = false,
+    val scrollable: Boolean = false,
+    val checked: Boolean = false,
+    val enabled: Boolean = true,
+) {
+    fun displayLabel(): String {
+        val primary = text.trim()
+        if (primary.isNotEmpty()) return primary
+        val desc = contentDescription.trim()
+        if (desc.isNotEmpty()) return desc
+        val hint = hintText.trim()
+        if (hint.isNotEmpty()) return hint
+        return viewId.substringAfterLast('/').replace('_', ' ').trim()
+    }
+
+    fun searchableText(): String =
+        listOf(text, contentDescription, hintText)
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+            .trim()
+
+    fun centerX(): Float = (boundsLeft + boundsRight) / 2f
+    fun centerY(): Float = (boundsTop + boundsBottom) / 2f
+    fun width(): Int = (boundsRight - boundsLeft).coerceAtLeast(0)
+    fun height(): Int = (boundsBottom - boundsTop).coerceAtLeast(0)
+}
+
+data class UiSnapshot(
+    val packageName: String,
+    val screenWidth: Int,
+    val screenHeight: Int,
+    val nodes: List<UiNode>,
+    val timestampMs: Long = System.currentTimeMillis(),
+) {
+    fun findNodeById(id: Int): UiNode? = nodes.firstOrNull { it.id == id }
+
+    fun toCompactPromptString(maxNodes: Int = 80): String {
+        if (nodes.isEmpty()) return "(empty UI tree)"
+        val w = screenWidth.coerceAtLeast(1)
+        val h = screenHeight.coerceAtLeast(1)
+        return nodes.take(maxNodes).joinToString("\n") { node ->
+            val shortClass = node.className.substringAfterLast('.').ifEmpty { "View" }
+            val label = node.displayLabel().replace("\n", " ").take(80)
+            val cx = ((node.centerX() / w) * 1000).toInt().coerceIn(0, 1000)
+            val cy = ((node.centerY() / h) * 1000).toInt().coerceIn(0, 1000)
+            val flags = buildList {
+                if (node.clickable) add("clickable")
+                if (node.editable) add("editable")
+                if (node.scrollable) add("scrollable")
+                if (node.checked) add("checked")
+            }.joinToString(",")
+            val flagPart = if (flags.isNotEmpty()) " [$flags]" else ""
+            val labelPart = if (label.isNotEmpty()) " \"$label\"" else ""
+            "[${node.id}] $shortClass$labelPart ($cx,$cy)$flagPart"
+        }
+    }
+}
+
+data class AppEntry(
+    val label: String,
+    val packageName: String,
+    val aliases: List<String> = emptyList(),
+)
+
+enum class ScrollDirection { UP, DOWN, LEFT, RIGHT }
+
+enum class NavigateTarget { HOME, BACK, RECENTS, NOTIFICATIONS, QUICK_SETTINGS }
+
+sealed class AgentAction {
+    data class TapNode(val nodeId: Int, val label: String = "") : AgentAction()
+    data class TapCoordinate(val normX: Int, val normY: Int, val reason: String = "") : AgentAction()
+    data class TypeText(val text: String, val nodeId: Int? = null, val submit: Boolean = false) : AgentAction()
+    data class Scroll(val direction: ScrollDirection) : AgentAction()
+    data class Navigate(val target: NavigateTarget) : AgentAction()
+    data class LaunchApp(val appName: String, val packageName: String = "") : AgentAction()
+    data class Answer(val text: String) : AgentAction()
+    data class Wait(val ms: Long = 500L) : AgentAction()
+    data class Done(val summary: String) : AgentAction()
+    data class Blocked(val reason: String) : AgentAction()
+    data class EscalateToVision(val reason: String) : AgentAction()
+    data object Stop : AgentAction()
+}
+
+enum class ExecutionRoute {
+    FAST_PATH,
+    VISION_NPU,
+    SAFETY,
+    SYSTEM,
+}
+
+data class ExecutionStep(
+    val timestampMs: Long = System.currentTimeMillis(),
+    val transcript: String,
+    val route: ExecutionRoute,
+    val actionSummary: String,
+    val latencyMs: Long,
+    val sttLatencyMs: Long? = null,
+    val detail: String = "",
+)
+
+enum class AgentStatus {
+    IDLE,
+    LISTENING,
+    TRANSCRIBING,
+    FAST_PATH,
+    THINKING_NPU,
+    COUNTDOWN,
+    SPEAKING,
+    BLOCKED,
+    ERROR,
+}
+
+data class AgentUiState(
+    val status: AgentStatus = AgentStatus.IDLE,
+    val transcript: String = "",
+    val activeAnswer: String = "",
+    val statusMessage: String = "Ready",
+    val countdownRemainingMs: Long = 0L,
+    val countdownTotalMs: Long = 2500L,
+    val pendingSendLabel: String = "",
+    val activeBackendLabel: String = "Not loaded",
+    val sttBackendLabel: String = "Android Offline STT",
+    val activeVlmModelId: String = "gemma-4-e2b-tensor-g6",
+    val activeSttModelId: String = "parakeet-tdt-v3-int8",
+    val history: List<ExecutionStep> = emptyList(),
+    val overlayVisible: Boolean = true,
+    val backgroundServiceEnabled: Boolean = false,
+    val autoSpeak: Boolean = true,
+    val thinkingEnabled: Boolean = false,
+    val sendCountdownMs: Long = 2500L,
+    val lastError: String = "",
+)

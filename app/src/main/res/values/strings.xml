@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Skydive Pixel</string>
+    <string name="accessibility_service_label">Skydive Pixel Voice Agent</string>
+    <string name="accessibility_service_description">Reads the on-screen UI layout for instant local taps, takes on-device screenshots for Gemma 4 Tensor G6 NPU vision reasoning, and shows a floating voice control pill. Nothing ever leaves your phone.</string>
+    <string name="tile_label">Skydive</string>
+</resources>
