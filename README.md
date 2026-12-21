@@ -1,84 +1,42 @@
 # Skydive Pixel
 
-A **100% local, offline, privacy-first voice-controlled Android agent** engineered specifically for the **Google Pixel 11 Pro (Tensor G6 NPU)** — inspired by Paolo Rosson's local Skydive demo, upgraded with native Tensor G6 acceleration, Set-of-Mark visual grounding, and ultra-fast local speech recognition.
+Talk to your Pixel 11 Pro and let it drive the screen — completely offline, with no cloud API and no root. Nothing leaves the phone.
 
-**Nothing ever leaves your phone.** No cloud API, no screenshots sent to a server, no root required.
+Built after seeing Paolo Rosson's local Skydive demo, adapted to run directly on Tensor G6 with Google's LiteRT-LM NPU runtime and faster local speech recognition.
 
-## Why This Stack Beats the Original on Pixel 11 Pro
+## How it works
 
-| Layer | Choice | Why |
-|---|---|---|
-| **Fast Path (no AI)** | Android `AccessibilityNodeInfo` Tree Router | Handles navigation, scrolling, app launches, typing/search, ordinals (`"first result"`), and direct UI taps in **~10–50ms** without waking any model. |
-| **Vision-Language Model (NPU)** | **Gemma 4 E2B IT** (`gemma-4-E2B-it_Google_Tensor_G6.litertlm`, Apache 2.0) via **LiteRT-LM 0.21.0** + `litert-npu-runtime-google-tensor:2.5.0` | AOT-compiled natively for **Google Tensor G6 TPU/NPU** (both vision encoder and text prefill/decode). Zero root, official Google runtime. |
-| **Visual Grounding** | **Set-of-Mark (SoM)** numbered bounding-box overlay (`[1]`, `[2]`, ...) + compact UI tree | Near-100% pixel-accurate `tap_id` selection, with normalized `[0..1000]` `tap_xy` fallback for canvas/map/photo targets. |
-| **Optional VLM Upgrade** | **Gemma 4 E4B IT** (`gemma-4-E4B-it.litertlm`) | Higher reasoning accuracy on GPU/CPU fallback. |
-| **Speech-to-Text (~0.1s)** | **sherpa-onnx v2.0.4** + **NVIDIA Parakeet TDT 0.6B v3 int8** + **Silero VAD v5** | ~100ms offline transcription across **English, French, and 23 European languages**. Optional **Moonshine Tiny EN** preset + built-in Android offline STT zero-download fallback. |
-| **Safety Guardrails** | Hardcoded `SafetyGuard` | **Payments, purchases, checkouts, subscriptions & banking/wallet apps are ALWAYS hard-blocked.** Send/post/publish/delete/call buttons pause for an interruptible countdown where saying `"STOP"` or tapping **STOP** cancels first. |
+- **Fast path (no model):** Most commands never touch the NPU. An Accessibility service reads the live UI tree and handles navigation, scrolling, typing, search, app launches, ordinals ("open the second ramen"), and direct taps in a few tens of milliseconds.
+- **Vision fallback (Tensor G6 NPU):** Questions about what's on screen ("what's the cheapest ramen on this menu?") and multi-step or ambiguous taps wake **Gemma 4 E2B IT** compiled specifically for Tensor G6 (`litertlm-android` 0.21.0 + `litert-npu-runtime-google-tensor` 2.5.0). Screenshots get numbered badges over clickable elements so the model picks an element ID instead of guessing raw coordinates (with a normalized coordinate fallback if needed). **Gemma 4 E4B IT** is also available in the Models tab on GPU/CPU.
+- **Local speech-to-text:** Uses **sherpa-onnx** 2.0.4 with **Parakeet TDT 0.6B v3 int8** (fast EN/FR + 23 European languages) and **Silero VAD v5**. **Moonshine Tiny EN int8** is available if you want a smaller English-only download. Before downloading any STT model, it falls back to Android's built-in offline `SpeechRecognizer`.
+- **Guardrails:** Payment, checkout, purchase, subscription, and banking/wallet actions are always blocked (English and French, hardcoded in [SafetyGuard.kt](app/src/main/java/com/skydive/pixel/core/SafetyGuard.kt)). Send, post, publish, delete, and call actions pause for a countdown (default 2.5s) where saying "stop" or hitting the STOP button cancels before the tap fires.
 
-## Architecture
+## Setup
 
-```
-Voice Command / Text
-   │
-   ▼
-[LocalSpeechEngine] (Parakeet TDT v3 + Silero VAD v5, ~100ms)
-   │
-   ├── "stop" / "cancel" ─────────► Abort active step / NPU / countdown / TTS
-   │
-   ▼
-[FastPathRouter] (Accessibility UI tree, ~10–50ms)
-   │
-   ├── Confident match (open/tap/scroll/nav/type) ─► [SafetyGuard] ─► Execute!
-   │
-   └── Visual Q&A / multi-step / unknown screen
-           │
-           ▼
-     [SetOfMarkAnnotator] (hide overlay -> screenshot -> draw [1]..[N] badges)
-           │
-           ▼
-     [LiteRtVisionEngine] (Gemma 4 E2B Tensor G6 NPU)
-           │
-           ▼
-     [ActionParser] ─► [SafetyGuard] ─► Tap / Type / Scroll / Speak Answer
-```
-
-## Quick Start
-
-### 1. Build & Deploy to Pixel 11 Pro
+Plug in your Pixel 11 Pro with USB debugging enabled, then:
 
 ```powershell
 .\scripts\deploy-pixel.ps1
 ```
 
-This downloads `sherpa-onnx-2.0.4.aar` (gitignored), builds `app-debug.apk`, installs it via `adb`, grants `RECORD_AUDIO` and `POST_NOTIFICATIONS`, and launches Skydive Pixel.
+That grabs `sherpa-onnx-2.0.4.aar` if missing (also fetched automatically by Gradle), builds `app-debug.apk`, installs it, grants mic/notification permissions, and launches the app.
 
-### 2. Enable Accessibility Service on Your Pixel
+On the phone, turn on **Settings -> Accessibility -> Installed apps -> Skydive Pixel Voice Agent**.
 
-Open **Settings → Accessibility → Installed apps → Skydive Pixel Voice Agent → On**.
+### Models
 
-A compact draggable floating orb appears over any app (and you can also add the **Skydive** Quick Settings tile).
+Models live in `/sdcard/Android/data/com.skydive.pixel/files/models/`.
 
-### 3. Get the Local Models (two options)
+Fastest way is pushing them over USB from your PC:
 
-- **Option A (USB push from PC — fastest):**
-  ```powershell
-  .\scripts\push-models.ps1
-  ```
-  (Pass `-UseMoonshine` for the lighter English-only STT, or `-SkipVlm` to skip the 3.29 GB Gemma 4 file.)
-- **Option B (In-app):** Open the **Models** tab inside Skydive Pixel and tap **Download** on:
-  - **Gemma 4 E2B IT (Tensor G6 NPU)** — 3,294 MB
-  - **Parakeet TDT 0.6B v3 int8** — 466 MB
-  - **Silero VAD v5** — 2 MB
+```powershell
+.\scripts\push-models.ps1
+```
 
-All models live in `/sdcard/Android/data/com.skydive.pixel/files/models/`.
+Flags: `-UseMoonshine` for the smaller English-only STT, `-SkipVlm` to skip the 3.29 GB Gemma 4 file. You can also download them straight from the **Models** tab inside the app.
 
-## Running Unit Tests
+## Tests
 
 ```powershell
 .\gradlew.bat testDebugUnitTest
 ```
-
-## Safety Notes
-
-- Payment/wallet protection in [`SafetyGuard.kt`](app/src/main/java/com/skydive/pixel/core/SafetyGuard.kt) covers both English and French keywords (`pay`, `buy`, `checkout`, `place order`, `subscribe`, `payer`, `acheter`, `valider la commande`, `virement`, etc.) and common wallet/banking package prefixes (Google Wallet, PayPal, Revolut, Wise, Lydia, BoursoBank, BNP, Crédit Agricole, etc.).
-- Send/post/publish/delete/call actions trigger a configurable countdown (default `2.5s`) with live `"STOP"` voice detection and a red overlay **STOP** button.
