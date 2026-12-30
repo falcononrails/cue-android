@@ -1,71 +1,50 @@
-# Skydive for Android
+# Cue
 
-Tap the mic and say "Open Maps", then "Search for ramen". Skydive keeps listening until you say "stop" or tap Stop. Speech recognition and screen reading run on your phone.
+Ask "Where's screen timeout in Settings?" and Cue highlights the result. Say "Tap screen timeout" to open it. Speech recognition and screen reading run on your phone.
 
-Inspired by [Paolo Rosson's demo on a Galaxy Z Fold](https://x.com/redp314/status/2133232180314669119) and [OpenAI's Skydive](https://openai.com/index/meet-skydive/). This is an independent Android project.
+**[Download Cue.apk](https://github.com/falcononrails/cue-android/releases/latest/download/Cue.apk)** · Android 12+ · ARM64
 
-## What's on main
+## Get started
 
-These changes are in development for 1.1.0. The signed 1.0.0 download still uses the name Skydive Pixel.
+1. Install the APK, open Cue and allow microphone access.
+2. Turn on **Cue** in **Settings > Accessibility** so it can read and tap controls. If Android blocks the switch, see [Google's guide to restricted settings](https://support.google.com/android/answer/12623953).
+3. Tap the floating mic. Try "Open Maps", then "Search for ramen". Say "stop" or tap **Stop** when you're done.
 
-- Ask "Where's the Send button?" or "Show me the Reviews tab" to highlight a control without using it. Skydive circles icons and underlines wide labels. Use "open" or "tap" to act.
-- Try "Where is NFC?" in Settings or "Where's screen timeout in Settings?" from another app. If the setting is offscreen, Skydive can search Android Settings and mark the matching result. It leaves the setting unchanged.
-- In other apps, Skydive can look up to three pages down a scrollable list. Say "on this screen" to keep the page still.
-- "Scroll and show me more" advances a row of cards or a list when the app exposes one to Android. You can also say "scroll down" or "swipe left".
-- "Nearby restaurants?" can search the current app. "How many minutes are left?" reads the screen. Both use Gemma.
-- Drag the floating pill onto the × to stop listening and hide both the pill and the side mic. Turn **Settings > Floating pill** back on in Skydive to bring them back.
+"Show me the Reviews tab" marks the tab without tapping it. Cue can look up to three pages down a list. Add "on this screen" to keep the page still.
 
-## Which phones work?
+Drag the pill onto the × to stop listening and hide both controls. Bring them back under **Settings > Floating pill** in Cue.
 
-Skydive targets 64-bit ARM phones and tablets running Android 12 or later. Opening apps, scrolling and pointing to named controls work without a vision model.
+## Models
 
-The Models tab picks a [Gemma 4 E2B file](https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/tree/main) for your chip. Tensor G5 and G6 each have a dedicated NPU build. Other devices, including Snapdragon phones, use the portable file. On first load, the development build times the CPU and GPU on generated images and remembers the choice. This can take a while. It favors the CPU if the GPU fails or the timings are close.
+You can open apps, scroll and point to controls without Gemma. In **Models**, choose what you need.
 
-Device testing so far has been on Tensor G6. If you try another phone, [report how it went](https://github.com/falcononrails/skydive-pixel/issues/new) with your phone model, Android version and the backend shown in Activity.
+| Task | Download |
+| --- | --- |
+| Voice commands | Parakeet (488 MB, 25 languages) or Moonshine Tiny (108 MB, English). You can skip this if Android offers on-device speech recognition. |
+| Questions like "How many minutes are left?" | Gemma 4 E2B (2.5 to 3.5 GB). |
 
-## Install
+Tensor G5 and G6 use chip-specific NPU models. Other devices time the CPU and GPU on first load and remember which to use. We've tested on Tensor G6. [Report results from another phone](https://github.com/falcononrails/cue-android/issues/new).
 
-1. [Download the signed APK](https://github.com/falcononrails/skydive-pixel/releases/latest/download/Skydive-Pixel.apk) on your device and open it to install.
-2. Grant microphone access. In Android's **Settings > Accessibility**, turn on **Skydive Pixel** so it can read and tap controls. If Android blocks the switch, read [Google's guide to restricted settings](https://support.google.com/android/answer/12623953) before granting access.
-3. In **Models**, download **Parakeet** (488 MB) for speech in 25 languages. **Moonshine Tiny** (108 MB) is a smaller English-only option. If you skip both, Skydive tries Android's on-device recognizer.
-4. Tap the mic and say "Open Maps". To ask questions about the screen, download **Gemma 4 E2B** (2.5 to 3.5 GB) from **Models**.
+## Privacy and permissions
 
-The GitHub release and local debug builds use different signing keys. Switching between them requires uninstalling the old build, which removes downloaded models.
+Speech and screenshots stay on your device. Apps you control may send searches or other input to their own servers.
 
-## Build from source
+Cue blocks payment controls it recognizes and waits 2.5 seconds before actions it identifies as sending, deleting or calling. It can miss a label. Stop listening before handling sensitive information.
 
-Install a JDK and Android SDK 36 with Platform Tools. Enable USB debugging on the device, plug it in and accept the prompt. On Windows, run
+<details>
+<summary>Build and test</summary>
 
-```powershell
-.\scripts\deploy-android.ps1
+Use JDK 17 and Android SDK 36. Connect a phone with USB debugging enabled.
+
+```sh
+./gradlew installDebug
+./gradlew testDebugUnitTest lintRelease assembleRelease
 ```
 
-This builds the debug APK, installs it and grants microphone access. On Linux or macOS, use `./gradlew installDebug` and grant microphone access in the app. Turn on **Skydive** in **Settings > Accessibility**.
+On Windows, use [deploy-android.ps1](scripts/deploy-android.ps1) to build and install. You can also [copy models over USB](scripts/push-models.ps1) and [time inference on your phone](scripts/benchmark-android.ps1).
 
-You can also download the models on your computer and copy them over USB.
+Debug builds and the GitHub APK use different signing keys. Switching between them requires uninstalling the app, which removes downloaded models.
 
-```powershell
-.\scripts\push-models.ps1
-```
+</details>
 
-Use `-SkipVlm` for speech only, `-UseMoonshine` for English only or `-Portable` to try the CPU/GPU build. The script and app read the same [model list](app/src/main/resources/skydive-models.json) and verify downloads before installing them.
-
-## What stays on the phone
-
-Skydive uses the internet to download models. It processes speech and screenshots locally and keeps recent commands in memory. Apps you control still use their own network connections. A question can start a search in the current app. Only words from your request go into that search, and the app may send them to its servers.
-
-Skydive checks app names and button labels for payment actions. It pauses for 2.5 seconds before actions it recognizes as sending, posting, deleting or calling. Speak or tap Stop during the countdown to cancel. Labels can be missing or misleading, so stop listening before you handle anything sensitive.
-
-## Test
-
-```powershell
-.\gradlew.bat testDebugUnitTest lintDebug assembleRelease
-```
-
-To time the models on a connected phone, install the default speech and vision models first, then run
-
-```powershell
-.\scripts\benchmark-android.ps1
-```
-
-The benchmark uses a generated settings screen and the English and French recordings included with Parakeet. It checks whether Gemma can tell a lookup from a question about the current screen. It doesn't record the mic or tap anything. Vision timings include scaling, JPEG encoding and inference. They exclude screen capture and speech recognition.
+Inspired by [Paolo Rosson's Galaxy Z Fold demo](https://x.com/redp314/status/2133232180314669119) and [OpenAI's Skydive](https://openai.com/index/meet-skydive/). Cue is an independent project.

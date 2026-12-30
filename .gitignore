@@ -20,6 +20,8 @@ models/
 
 # Keystores & secrets
 *.jks
+*.p12
+*.dpapi
 *.keystore
 keystore.properties
 

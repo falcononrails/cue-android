@@ -20,5 +20,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "skydive-android"
+rootProject.name = "cue-android"
 include(":app")

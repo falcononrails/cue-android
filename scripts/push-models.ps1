@@ -7,20 +7,20 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $cache = Join-Path $root 'models'
-$manifest = Get-Content -Raw (Join-Path $root 'app\src\main\resources\skydive-models.json') | ConvertFrom-Json
+$manifest = Get-Content -Raw (Join-Path $root 'app\src\main\resources\cue-models.json') | ConvertFrom-Json
 $adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
 if (-not (Test-Path $adb)) { $adb = (Get-Command adb -ErrorAction Stop).Source }
 $devices = & $adb devices
 if (@($devices -match '\tdevice$').Count -ne 1) { throw "Connect one Android device and accept the USB debugging prompt." }
-if (-not (& $adb shell pm path com.skydive.pixel)) { throw "Install Skydive first." }
+if (-not (& $adb shell pm path io.github.falcononrails.cue)) { throw "Install Cue first." }
 
 $chip = (& $adb shell getprop ro.soc.model | Out-String).Trim() -replace '^Google\s+', ''
-$remote = '/sdcard/Android/data/com.skydive.pixel/files/models'
+$remote = '/sdcard/Android/data/io.github.falcononrails.cue/files/models'
 & $adb shell "mkdir -p $remote"
 if ($LASTEXITCODE) { throw "Could not access the models folder" }
 New-Item -ItemType Directory -Force -Path $cache | Out-Null
 
-function Install-SkydiveModel($model) {
+function Install-CueModel($model) {
     $file = Join-Path $cache $model.filename
     $target = $model.filename -replace '\.tar\.bz2$', ''
     $archive = $model.kind -eq 'STT_SHERPA_ARCHIVE'
@@ -56,13 +56,13 @@ function Install-SkydiveModel($model) {
     if ($LASTEXITCODE) { throw "Could not install $target. Check the existing model folder." }
 }
 
-Install-SkydiveModel ($manifest | Where-Object kind -eq 'VAD_ONNX')
+Install-CueModel ($manifest | Where-Object kind -eq 'VAD_ONNX')
 $speechId = if ($UseMoonshine) { 'moonshine-tiny-en-int8' } else { 'parakeet-tdt-v3-int8' }
-Install-SkydiveModel ($manifest | Where-Object id -eq $speechId)
+Install-CueModel ($manifest | Where-Object id -eq $speechId)
 if (-not $SkipVlm) {
     $vision = $manifest | Where-Object {
         $_.kind -eq 'VLM_LITERT' -and (-not $_.tensor -or (-not $Portable -and $_.tensor -eq $chip))
     } | Select-Object -First 1
     Write-Host "Vision model: $($vision.filename)"
-    Install-SkydiveModel $vision
+    Install-CueModel $vision
 }

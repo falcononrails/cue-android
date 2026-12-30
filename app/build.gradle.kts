@@ -47,16 +47,16 @@ tasks.named("preBuild").configure {
 }
 
 android {
-    namespace = "com.skydive.pixel"
+    namespace = "io.github.falcononrails.cue"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "com.skydive.pixel"
+        applicationId = "io.github.falcononrails.cue"
         minSdk = 31
         targetSdk = 36
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 4
-        versionName = "1.1.0-dev"
+        versionCode = 1
+        versionName = "1.0.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")

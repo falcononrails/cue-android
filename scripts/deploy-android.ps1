@@ -27,13 +27,13 @@ try {
     & $adb install -r -g $apk
     if ($LASTEXITCODE -ne 0) { throw "adb install failed" }
 
-    & $adb shell am start -W -n com.skydive.pixel/.ui.MainActivity
-    if ($LASTEXITCODE -ne 0) { throw "Could not start Skydive" }
+    & $adb shell am start -W -n io.github.falcononrails.cue/.ui.MainActivity
+    if ($LASTEXITCODE -ne 0) { throw "Could not start Cue" }
 
     Write-Host ""
-    Write-Host "Installed & launched Skydive!"
+    Write-Host "Installed & launched Cue!"
     Write-Host "On your device:"
-    Write-Host "  Enable 'Skydive' in Settings -> Accessibility -> Installed apps"
+    Write-Host "  Enable 'Cue' in Settings -> Accessibility -> Installed apps"
 } finally {
     Pop-Location
 }
