@@ -84,7 +84,8 @@ class SkydiveAccessibilityService : AccessibilityService() {
         overlay = null
         if (instanceRef.compareAndSet(this, null)) {
             _isConnected.value = false
-            AgentOrchestrator.getInstance(applicationContext).stopNow("Accessibility disconnected")
+            val agent = AgentOrchestrator.getInstance(applicationContext)
+            if (agent.uiState.value.listeningSessionActive) agent.stopNow("Accessibility disconnected")
         }
         super.onDestroy()
     }

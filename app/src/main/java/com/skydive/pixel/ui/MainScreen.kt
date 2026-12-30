@@ -303,7 +303,7 @@ private fun HomeTab(
                         Text(
                             text = when (uiState.status) {
                                 AgentStatus.COUNTDOWN ->
-                                    "Tapping \"${uiState.pendingSendLabel}\" in ${String.format(Locale.US, "%.1fs", uiState.countdownRemainingMs / 1000f)}. Say \"stop\" to cancel."
+                                    "${uiState.pendingSendLabel} in ${String.format(Locale.US, "%.1fs", uiState.countdownRemainingMs / 1000f)}. Speak or tap Stop to cancel."
                                 AgentStatus.ERROR -> uiState.lastError.ifBlank { uiState.statusMessage }
                                 else -> uiState.activeAnswer.ifBlank { uiState.statusMessage }
                             },

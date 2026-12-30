@@ -174,7 +174,7 @@ class AgentOrchestrator private constructor(private val context: Context) {
         if (result.isSuccess) {
             val backend = result.getOrThrow()
             _uiState.update { it.copy(vlmLoading = false, activeBackendLabel = backend, lastError = "") }
-            logStep("", ExecutionRoute.SYSTEM, "Ready: ${spec.title} ($backend)", 0L)
+            logStep("", ExecutionRoute.SYSTEM, "${spec.title} ready on $backend", 0L)
         } else {
             val err = if (spec.tensor != null) "Couldn't load the NPU model. Try Gemma 4 E2B under Other models."
                 else "Couldn't load this model. Check the download and available memory."
@@ -280,7 +280,6 @@ class AgentOrchestrator private constructor(private val context: Context) {
                 pendingSendLabel = "",
             )
         }
-        logStep("", ExecutionRoute.SAFETY, "STOP: $reason", 0L)
     }
 
     private suspend fun processCommand(transcript: String, sttLatencyMs: Long?) {
