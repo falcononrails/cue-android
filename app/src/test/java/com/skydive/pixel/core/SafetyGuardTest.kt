@@ -103,4 +103,23 @@ class SafetyGuardTest {
             SafetyGuard.evaluate(AgentAction.HighlightNode(39, "Wallet"), homeSnapshot).verdict,
         )
     }
+
+    @Test
+    fun `confirm a submission except in a known search field`() {
+        val action = AgentAction.TypeText("hi", 1, submit = true)
+        val field = UiNode(1, hintText = "Message", editable = true)
+        val screen = shopSnapshot.copy(nodes = listOf(field))
+        assertEquals(SafetyVerdict.CONFIRM_BEFORE_ACTION, SafetyGuard.evaluate(action, screen).verdict)
+        val search = screen.copy(nodes = listOf(field.copy(hintText = "Search")))
+        assertEquals(SafetyVerdict.ALLOW, SafetyGuard.evaluate(action, search).verdict)
+        assertEquals(SafetyVerdict.BLOCK_PAYMENT, SafetyGuard.evaluate(action, screen, "pay now").verdict)
+    }
+
+    @Test
+    fun `generic target does not bypass a sensitive spoken command`() {
+        assertEquals(SafetyVerdict.BLOCK_PAYMENT,
+            SafetyGuard.evaluate(AgentAction.TapNode(6), shopSnapshot, "buy now").verdict)
+        assertEquals(SafetyVerdict.CONFIRM_BEFORE_ACTION,
+            SafetyGuard.evaluate(AgentAction.TapNode(6), shopSnapshot, "delete that photo").verdict)
+    }
 }

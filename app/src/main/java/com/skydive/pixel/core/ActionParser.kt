@@ -13,6 +13,20 @@ object ActionParser {
     private val thoughtRegex = Regex("""<thought>.*?</thought>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
     private val codeFenceRegex = Regex("""```(?:json)?\s*(.*?)\s*```""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
 
+    /** Screen text and model replies are untrusted. A question can never dispatch an action. */
+    fun forGoal(rawOutput: String, visualQa: Boolean, highlightOnly: Boolean): AgentAction {
+        val parsed = parse(rawOutput)
+        if (parsed is AgentAction.Answer || parsed is AgentAction.Done || parsed is AgentAction.Blocked) return parsed
+        if (visualQa) return AgentAction.Answer(rawOutput.replace(thoughtRegex, "").trim())
+        if (!highlightOnly) return parsed
+        return when (parsed) {
+            is AgentAction.HighlightNode, is AgentAction.HighlightCoordinate -> parsed
+            is AgentAction.TapNode -> AgentAction.HighlightNode(parsed.nodeId, parsed.label)
+            is AgentAction.TapCoordinate -> AgentAction.HighlightCoordinate(parsed.normX, parsed.normY, parsed.reason)
+            else -> AgentAction.Answer("I couldn't locate that on screen.")
+        }
+    }
+
     fun parse(rawOutput: String): AgentAction {
         val stripped = rawOutput
             .replace(thoughtRegex, "")
@@ -22,8 +36,8 @@ object ActionParser {
             return AgentAction.Answer("I couldn't read a response from the screen.")
         }
 
-        val jsonCandidate = extractJsonObject(stripped)
-        if (jsonCandidate != null) {
+        val jsonCandidate = codeFenceRegex.matchEntire(stripped)?.groupValues?.get(1)?.trim() ?: stripped
+        if (jsonCandidate.startsWith("{") && jsonCandidate.endsWith("}")) {
             try {
                 val obj = JsonParser.parseString(jsonCandidate).asJsonObject
                 parseJsonObject(obj)?.let { return it }
@@ -36,29 +50,35 @@ object ActionParser {
     }
 
     private fun parseJsonObject(obj: JsonObject): AgentAction? {
+        if (obj.size() == 1) {
+            obj.idOrNull("tap")?.let { return AgentAction.TapNode(it) }
+            obj.idOrNull("circle")?.let { return AgentAction.HighlightNode(it) }
+        }
         val action = obj.stringOrNull("action")?.lowercase(Locale.ROOT) ?: return null
         return when (action) {
             "tap_id", "click_id", "tap_node" -> {
-                val id = obj.intOrNull("id") ?: return null
+                val id = obj.idOrNull("id") ?: return null
                 val reason = obj.stringOrNull("reason") ?: obj.stringOrNull("label").orEmpty()
                 AgentAction.TapNode(nodeId = id, label = reason)
             }
 
             "tap_xy", "click_xy", "tap", "click" -> {
-                val id = obj.intOrNull("id")
+                val id = obj.idOrNull("id")
+                if (obj.has("id") && id == null) return null
                 if (id != null) {
                     val reason = obj.stringOrNull("reason") ?: obj.stringOrNull("label").orEmpty()
                     return AgentAction.TapNode(nodeId = id, label = reason)
                 }
-                val x = obj.intOrNull("x")?.coerceIn(0, 1000) ?: return null
-                val y = obj.intOrNull("y")?.coerceIn(0, 1000) ?: return null
+                val x = obj.intOrNull("x")?.takeIf { it in 0..1000 } ?: return null
+                val y = obj.intOrNull("y")?.takeIf { it in 0..1000 } ?: return null
                 val reason = obj.stringOrNull("reason").orEmpty()
                 AgentAction.TapCoordinate(normX = x, normY = y, reason = reason)
             }
 
             "type", "type_text", "input" -> {
                 val text = obj.stringOrNull("text") ?: return null
-                val id = obj.intOrNull("id")
+                val id = obj.idOrNull("id")
+                if (obj.has("id") && id == null) return null
                 val submit = obj.booleanOrFalse("submit")
                 AgentAction.TypeText(text = text, nodeId = id, submit = submit)
             }
@@ -68,7 +88,8 @@ object ActionParser {
                     "up" -> ScrollDirection.UP
                     "left" -> ScrollDirection.LEFT
                     "right" -> ScrollDirection.RIGHT
-                    else -> ScrollDirection.DOWN
+                    "down" -> ScrollDirection.DOWN
+                    else -> return null
                 }
                 AgentAction.Scroll(dir)
             }
@@ -79,7 +100,8 @@ object ActionParser {
                     "recents", "overview" -> NavigateTarget.RECENTS
                     "notifications" -> NavigateTarget.NOTIFICATIONS
                     "quick_settings" -> NavigateTarget.QUICK_SETTINGS
-                    else -> NavigateTarget.BACK
+                    "back" -> NavigateTarget.BACK
+                    else -> return null
                 }
                 AgentAction.Navigate(target)
             }
@@ -90,19 +112,20 @@ object ActionParser {
             }
 
             "circle_id", "highlight_id" -> {
-                val id = obj.intOrNull("id") ?: return null
+                val id = obj.idOrNull("id") ?: return null
                 val reason = obj.stringOrNull("reason") ?: obj.stringOrNull("label").orEmpty()
                 AgentAction.HighlightNode(nodeId = id, label = reason)
             }
 
             "circle_xy", "highlight_xy", "circle", "highlight" -> {
-                val id = obj.intOrNull("id")
+                val id = obj.idOrNull("id")
+                if (obj.has("id") && id == null) return null
                 if (id != null) {
                     val reason = obj.stringOrNull("reason") ?: obj.stringOrNull("label").orEmpty()
                     return AgentAction.HighlightNode(nodeId = id, label = reason)
                 }
-                val x = obj.intOrNull("x")?.coerceIn(0, 1000) ?: return null
-                val y = obj.intOrNull("y")?.coerceIn(0, 1000) ?: return null
+                val x = obj.intOrNull("x")?.takeIf { it in 0..1000 } ?: return null
+                val y = obj.intOrNull("y")?.takeIf { it in 0..1000 } ?: return null
                 val reason = obj.stringOrNull("reason").orEmpty()
                 AgentAction.HighlightCoordinate(normX = x, normY = y, reason = reason)
             }
@@ -131,56 +154,13 @@ object ActionParser {
         }
     }
 
-    private fun extractJsonObject(text: String): String? {
-        val fenced = codeFenceRegex.find(text)?.groupValues?.getOrNull(1)?.trim()
-        if (fenced != null && fenced.startsWith("{") && fenced.endsWith("}")) {
-            return fenced
-        }
-        val start = text.indexOf('{')
-        if (start < 0) return null
-        var depth = 0
-        var inString = false
-        var escaped = false
-        for (i in start until text.length) {
-            val ch = text[i]
-            if (escaped) {
-                escaped = false
-                continue
-            }
-            if (ch == '\\' && inString) {
-                escaped = true
-                continue
-            }
-            if (ch == '"') {
-                inString = !inString
-                continue
-            }
-            if (!inString) {
-                if (ch == '{') depth++
-                if (ch == '}') {
-                    depth--
-                    if (depth == 0) {
-                        return text.substring(start, i + 1)
-                    }
-                }
-            }
-        }
-        return null
-    }
-
     private fun JsonObject.stringOrNull(key: String): String? =
-        if (has(key) && !get(key).isJsonNull) get(key).asString else null
+        get(key)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
+
+    private fun JsonObject.idOrNull(key: String): Int? = intOrNull(key)?.takeIf { it > 0 }
 
     private fun JsonObject.intOrNull(key: String): Int? =
-        if (has(key) && !get(key).isJsonNull) {
-            try {
-                get(key).asDouble.toInt()
-            } catch (_: Exception) {
-                null
-            }
-        } else {
-            null
-        }
+        get(key)?.takeIf { it.isJsonPrimitive }?.asString?.toIntOrNull()
 
     private fun JsonObject.booleanOrFalse(key: String): Boolean =
         if (has(key) && !get(key).isJsonNull) {

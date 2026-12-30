@@ -106,6 +106,17 @@ object SafetyGuard {
         "delete_button", "btn_delete", "call_button", "dial_button",
     )
 
+    private val marks = Regex("""\p{InCombiningDiacriticalMarks}+""")
+    private val spaces = Regex("""\s+""")
+    private val separators = Regex("""[^a-z0-9]+""")
+    private val paymentPattern = phrasePattern(paymentPhrases)
+    private val confirmPattern = phrasePattern(confirmActionPhrases)
+
+    private fun phrasePattern(phrases: List<String>): Regex {
+        val choices = phrases.joinToString("|") { Regex.escape(normalize(it)) }
+        return Regex("""(?<![a-z0-9])(?:$choices)(?![a-z0-9])""")
+    }
+
     fun evaluate(
         action: AgentAction,
         snapshot: UiSnapshot,
@@ -120,23 +131,17 @@ object SafetyGuard {
         if (isMutating && action !is AgentAction.LaunchApp && isBlockedPackage(snapshot.packageName)) {
             return SafetyDecision(
                 verdict = SafetyVerdict.BLOCK_PAYMENT,
-                reason = "Hard safety block: actions inside payment/banking app (${snapshot.packageName}) are disabled.",
+                reason = "Skydive won't tap or type in a banking or payment app.",
                 targetLabel = snapshot.packageName,
             )
         }
 
         return when (action) {
             is AgentAction.LaunchApp -> {
-                if (isBlockedPackage(action.packageName)) {
+                if (isBlockedPackage(action.packageName) || matchesPaymentIntent(action.appName)) {
                     SafetyDecision(
                         verdict = SafetyVerdict.BLOCK_PAYMENT,
-                        reason = "Hard safety block: cannot launch payment/banking app (${action.appName}).",
-                        targetLabel = action.appName,
-                    )
-                } else if (matchesPaymentIntent(action.appName)) {
-                    SafetyDecision(
-                        verdict = SafetyVerdict.BLOCK_PAYMENT,
-                        reason = "Hard safety block: payment app launch (${action.appName}) is disabled.",
+                        reason = "Skydive won't open ${action.appName} because it handles payments.",
                         targetLabel = action.appName,
                     )
                 } else {
@@ -174,13 +179,17 @@ object SafetyGuard {
             }
 
             is AgentAction.TypeText -> {
-                if (action.submit && matchesPaymentIntent(userCommand)) {
+                val field = action.nodeId?.let(snapshot::findNodeById)
+                val fieldLabel = field?.let { it.searchableText() + " " + it.viewId.substringAfterLast('/') }.orEmpty()
+                if (matchesPaymentIntent(fieldLabel) || action.submit && matchesPaymentIntent(userCommand)) {
                     SafetyDecision(
                         verdict = SafetyVerdict.BLOCK_PAYMENT,
-                        reason = "Hard safety block: payment-related submission is blocked.",
+                        reason = "Skydive won't submit payment details.",
                         targetLabel = action.text,
                     )
-                } else if (action.submit && matchesConfirmIntent(userCommand, "")) {
+                } else if (action.submit && (field?.isSearchField() != true ||
+                    matchesConfirmIntent(fieldLabel, "") || matchesConfirmIntent(userCommand, ""))
+                ) {
                     SafetyDecision(
                         verdict = SafetyVerdict.CONFIRM_BEFORE_ACTION,
                         reason = "Say \"stop\" to cancel before submitting \"${action.text}\"",
@@ -208,35 +217,30 @@ object SafetyGuard {
         viewId: String,
         userCommand: String,
     ): SafetyDecision {
-        if (matchesPaymentIntent(combinedText) || matchesPaymentIntent(viewId.replace('_', ' '))) {
+        if (matchesPaymentIntent(combinedText) || matchesPaymentIntent(viewId.replace('_', ' ')) ||
+            matchesPaymentIntent(userCommand)
+        ) {
             return SafetyDecision(
                 verdict = SafetyVerdict.BLOCK_PAYMENT,
-                reason = "Hard safety block: \"$displayLabel\" looks like a payment or purchase action.",
+                reason = "This looks like a purchase or payment. Skydive won't tap it.",
                 targetLabel = displayLabel,
             )
         }
-        if (matchesConfirmIntent(combinedText, viewId) || matchesConfirmIntent(userCommand, "") && isLikelySendLabel(combinedText, viewId)) {
+        if (matchesConfirmIntent(combinedText, viewId) || matchesConfirmIntent(userCommand, "")) {
             return SafetyDecision(
                 verdict = SafetyVerdict.CONFIRM_BEFORE_ACTION,
-                reason = "About to tap \"$displayLabel\" — say \"stop\" or tap STOP to cancel.",
+                reason = "Speak or tap Stop to cancel before tapping \"$displayLabel\".",
                 targetLabel = displayLabel,
             )
         }
         return SafetyDecision(SafetyVerdict.ALLOW, "Safe action", displayLabel)
     }
 
-    private fun isLikelySendLabel(text: String, viewId: String): Boolean {
-        val norm = normalize(text)
-        val tokens = tokenize(norm)
-        return tokens.any { it in singleWordConfirmTokens } ||
-            confirmActionWordsInViewId.any { viewId.lowercase(Locale.ROOT).contains(it) }
-    }
-
     internal fun matchesPaymentIntent(raw: String): Boolean {
         val norm = normalize(raw)
         if (norm.isBlank()) return false
         if (paymentCurrencyRegex.containsMatchIn(norm)) return true
-        if (paymentPhrases.any { containsPhrase(norm, normalize(it)) }) return true
+        if (paymentPattern.containsMatchIn(norm)) return true
         val tokens = tokenize(norm)
         return tokens.any { it in singleWordPaymentTokens }
     }
@@ -246,7 +250,7 @@ object SafetyGuard {
         if (confirmActionWordsInViewId.any { vid.contains(it) }) return true
         val norm = normalize(raw)
         if (norm.isBlank()) return false
-        if (confirmActionPhrases.any { containsPhrase(norm, normalize(it)) }) return true
+        if (confirmPattern.containsMatchIn(norm)) return true
         val tokens = tokenize(norm)
         return tokens.any { it in singleWordConfirmTokens }
     }
@@ -263,25 +267,16 @@ object SafetyGuard {
                 px >= node.boundsLeft - padX && px <= node.boundsRight + padX &&
                     py >= node.boundsTop - padY && py <= node.boundsBottom + padY
             }
-            .map { it.searchableText() }
+            .map { it.searchableText() + " " + it.viewId.substringAfterLast('/').replace('_', ' ') }
             .filter { it.isNotBlank() }
             .joinToString(" ")
     }
 
-    private fun containsPhrase(haystack: String, needle: String): Boolean {
-        if (needle.isBlank()) return false
-        val pattern = Regex("""(?<![a-z0-9])${Regex.escape(needle)}(?![a-z0-9])""")
-        return pattern.containsMatchIn(haystack)
-    }
-
     private fun normalize(text: String): String {
+        if (text.isBlank()) return ""
         val decomposed = Normalizer.normalize(text.lowercase(Locale.ROOT), Normalizer.Form.NFD)
-        return decomposed
-            .replace(Regex("""\p{InCombiningDiacriticalMarks}+"""), "")
-            .replace(Regex("""\s+"""), " ")
-            .trim()
+        return decomposed.replace(marks, "").replace(spaces, " ").trim()
     }
 
-    private fun tokenize(norm: String): Set<String> =
-        norm.split(Regex("""[^a-z0-9]+""")).filter { it.isNotBlank() }.toSet()
+    private fun tokenize(norm: String): List<String> = norm.split(separators)
 }

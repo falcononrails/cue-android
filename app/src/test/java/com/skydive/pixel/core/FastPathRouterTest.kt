@@ -220,4 +220,38 @@ class FastPathRouterTest {
         val action = FastPathRouter.route("open weather app", launcherSnapshot, appsWithWeather)
         assertEquals(AgentAction.LaunchApp("Weather", "com.google.android.apps.weather"), action)
     }
+
+    @Test
+    fun `screen independent routes perform no lookups`() {
+        for (command in listOf("stop", "back", "scroll down", "what time is it?", "battery",
+            "set a timer for 10 minutes", "what is on my screen?")) {
+            FastPathRouter.route(command, { error("Unnecessary screen read: $command") },
+                { error("Unnecessary app scan: $command") })
+        }
+        assertEquals(AgentAction.LaunchApp("Photos", "com.google.android.apps.photos"),
+            FastPathRouter.route("Open Photos app", { error("Unnecessary screen read") }, { apps }))
+    }
+
+    @Test
+    fun `visible tabs take one snapshot and skip installed apps`() {
+        var reads = 0
+        val action = FastPathRouter.route("open photos", { reads++; restaurantSnapshot }, { error("App scan") })
+        assertEquals(1, reads)
+        assertEquals(AgentAction.TapNode(4, "Photos"), action)
+    }
+
+    @Test
+    fun `search never submits to an unrelated chat field`() {
+        val chat = restaurantSnapshot.copy(nodes = listOf(UiNode(1, hintText = "Message", editable = true)))
+        assertTrue(FastPathRouter.route("search for ramen", chat) is AgentAction.EscalateToVision)
+        val french = chat.copy(nodes = listOf(UiNode(2, hintText = "Rechercher", editable = true)))
+        assertEquals(AgentAction.TypeText("ramen", 2, true), FastPathRouter.route("cherche ramen", french))
+    }
+
+    @Test
+    fun `accents and voice typos still work`() {
+        assertEquals(AgentAction.LaunchApp("Settings", "com.android.settings"),
+            FastPathRouter.route("ouvre paramètres", restaurantSnapshot, apps))
+        assertEquals(AgentAction.TapNode(4, "Photos"), FastPathRouter.route("tap phots", restaurantSnapshot))
+    }
 }

@@ -25,9 +25,9 @@ class ActionParserTest {
     }
 
     @Test
-    fun `clamps normalized coordinates to 0 to 1000`() {
+    fun `rejects coordinates outside the screen`() {
         val action = ActionParser.parse("""{"action":"tap_xy","x":1200,"y":-15,"reason":"edge"}""")
-        assertEquals(AgentAction.TapCoordinate(1000, 0, "edge"), action)
+        assertTrue(action is AgentAction.Answer)
     }
 
     @Test
@@ -67,5 +67,24 @@ class ActionParserTest {
             AgentAction.HighlightCoordinate(500, 400, "icon"),
             ActionParser.parse("""{"action":"circle_xy","x":500,"y":400,"reason":"icon"}"""),
         )
+    }
+
+    @Test
+    fun `compact responses require exactly one positive integer id`() {
+        assertEquals(AgentAction.TapNode(6), ActionParser.parse("""{"tap":6}"""))
+        assertEquals(AgentAction.HighlightNode(2), ActionParser.parse("""{"circle":2}"""))
+        for (text in listOf(
+            """{"tap":1,"circle":2}""", """{"tap":1.5}""", """{"tap":-2}""",
+            """{"action":"navigate","target":"somewhere"}""", """{"action":"scroll"}""",
+            """Example: {"tap":5}""", """{"tap":1} {"tap":2}""",
+        )) assertTrue(text, ActionParser.parse(text) is AgentAction.Answer)
+    }
+
+    @Test
+    fun `a model cannot turn a question or highlight into a tap`() {
+        val tap = """{"tap":5}"""
+        assertTrue(ActionParser.forGoal(tap, true, false) is AgentAction.Answer)
+        assertEquals(AgentAction.HighlightNode(5), ActionParser.forGoal(tap, false, true))
+        assertTrue(ActionParser.forGoal("""{"action":"launch_app","app":"Maps"}""", false, true) is AgentAction.Answer)
     }
 }

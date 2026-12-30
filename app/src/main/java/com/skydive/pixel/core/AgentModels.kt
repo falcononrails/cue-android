@@ -17,6 +17,7 @@ data class UiNode(
     val scrollable: Boolean = false,
     val checked: Boolean = false,
     val enabled: Boolean = true,
+    val path: List<Int> = emptyList(),
 ) {
     fun displayLabel(): String {
         val primary = text.trim()
@@ -34,6 +35,14 @@ data class UiNode(
             .joinToString(" ")
             .trim()
 
+    fun isSearchField(): Boolean {
+        val label = FastPathRouter.normalize("$hintText $contentDescription $viewId")
+        if ("search" in label || "recherch" in label) return true
+        val visible = FastPathRouter.normalize(text)
+        return visible == "search" || visible == "search here" || visible == "rechercher" ||
+            !editable && (visible.startsWith("search ") || visible.startsWith("rechercher "))
+    }
+
     fun centerX(): Float = (boundsLeft + boundsRight) / 2f
     fun centerY(): Float = (boundsTop + boundsBottom) / 2f
     fun width(): Int = (boundsRight - boundsLeft).coerceAtLeast(0)
@@ -46,6 +55,7 @@ data class UiSnapshot(
     val screenHeight: Int,
     val nodes: List<UiNode>,
     val timestampMs: Long = System.currentTimeMillis(),
+    val windowId: Int = -1,
 ) {
     fun findNodeById(id: Int): UiNode? = nodes.firstOrNull { it.id == id }
 
@@ -79,7 +89,9 @@ data class AppEntry(
     val label: String,
     val packageName: String,
     val aliases: List<String> = emptyList(),
-)
+) {
+    internal val normalizedNames = (listOf(label) + aliases).map(FastPathRouter::normalize).distinct()
+}
 
 enum class ScrollDirection { UP, DOWN, LEFT, RIGHT }
 

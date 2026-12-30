@@ -5,12 +5,7 @@ import java.util.Locale
 import kotlin.math.max
 import kotlin.math.min
 
-/**
- * Deterministic zero-model command router.
- *
- * Handles ~80% of everyday phone commands straight from Android's Accessibility tree
- * in 10–50ms without waking the Gemma 4 Vision model on the Tensor G6 NPU.
- */
+/** Routes commands without running a model. Screen and app lookups are demand-driven. */
 object FastPathRouter {
 
     private val stopKeywords = setOf(
@@ -75,7 +70,15 @@ object FastPathRouter {
         rawCommand: String,
         snapshot: UiSnapshot,
         installedApps: List<AppEntry> = emptyList(),
+    ): AgentAction = route(rawCommand, { snapshot }, { installedApps })
+
+    fun route(
+        rawCommand: String,
+        readScreen: () -> UiSnapshot,
+        listApps: () -> List<AppEntry>,
     ): AgentAction {
+        val snapshot by lazy(LazyThreadSafetyMode.NONE, readScreen)
+        val installedApps by lazy(LazyThreadSafetyMode.NONE, listApps)
         val cleaned = rawCommand.trim().trimEnd('.', '!', ',', '?')
         if (cleaned.isEmpty()) return AgentAction.EscalateToVision("Empty command")
 
@@ -85,12 +88,12 @@ object FastPathRouter {
         val norm = normalize(core)
 
         // 1. Immediate STOP / CANCEL
-        if (isStopCommand(norm)) {
+        if (isNormalizedStop(norm)) {
             return AgentAction.Stop
         }
 
         // 2. Circle / highlight without tapping
-        matchHighlight(core, snapshot)?.let { return it }
+        extractPrefixedTarget(core, highlightPrefixes)?.let { return matchHighlight(it, snapshot) }
 
         // 3. Alarm / timer intents (deterministic Clock intent, never guess icons)
         matchAlarmOrTimer(norm)?.let { return it }
@@ -98,7 +101,7 @@ object FastPathRouter {
         // 4. Instant on-device system queries (no model needed)
         matchSystemQuery(norm)?.let { return it }
 
-        // 5. Visual Q&A -> go straight to Gemma 4 Vision on Tensor G6 NPU
+        // 5. Visual Q&A -> go straight to vision
         if (isVisualQuestion(rawCommand.trim(), core, norm)) {
             return AgentAction.EscalateToVision("Visual question requires Gemma 4 Vision")
         }
@@ -110,7 +113,9 @@ object FastPathRouter {
         matchScroll(norm)?.let { return it }
 
         // 8. Type / search
-        matchTypeOrSearch(core, norm, snapshot)?.let { return it }
+        if (typePrefixes.any { norm.startsWith(it) }) {
+            matchTypeOrSearch(core, norm, snapshot)?.let { return it }
+        }
 
         // 9. "open X" / "show me X" / "launch X" / "start X" / "ouvre X"
         val openTarget = extractPrefixedTarget(
@@ -131,9 +136,7 @@ object FastPathRouter {
                 normTarget.startsWith("app ") -> openTarget.drop("app ".length).trim()
                 else -> openTarget
             }.ifBlank { openTarget }
-            val onLauncher = snapshot.packageName.lowercase(Locale.ROOT).contains("launcher")
-
-            if (explicitApp || onLauncher) {
+            if (explicitApp || snapshot.packageName.contains("launcher", ignoreCase = true)) {
                 val appMatch = bestAppMatch(cleanOpenTarget, installedApps)
                 if (appMatch != null && appMatch.score >= 0.72) {
                     return AgentAction.LaunchApp(appMatch.app.label, appMatch.app.packageName)
@@ -188,15 +191,21 @@ object FastPathRouter {
             }
         }
 
-        // 12. Multi-step or ambiguous command -> escalate to Gemma 4 Tensor G6 NPU
+        // 12. Multi-step or ambiguous command -> escalate to vision
         return AgentAction.EscalateToVision("No deterministic fast-path match for \"$core\"")
     }
 
-    fun isStopCommand(raw: String): Boolean {
-        val norm = normalize(raw)
+    private val typePrefixes = listOf(
+        "type ", "write ", "enter ", "input ", "tape ", "ecris ",
+        "search ", "look up ", "find ", "cherche ", "recherche ",
+    )
+
+    fun isStopCommand(raw: String): Boolean = isNormalizedStop(normalize(raw))
+
+    private fun isNormalizedStop(norm: String): Boolean {
         if (norm in stopKeywords) return true
         val words = norm.split(' ').filter { it.isNotBlank() }
-        return words.size <= 3 && words.any { it in setOf("stop", "cancel", "abort", "arrete", "annule") }
+        return words.size <= 3 && words.any { it in stopKeywords }
     }
 
     fun isVisualQuestionCommand(rawCommand: String): Boolean {
@@ -227,8 +236,10 @@ object FastPathRouter {
         return cleaned
     }
 
-    private fun matchHighlight(core: String, snapshot: UiSnapshot): AgentAction? {
-        val target = extractPrefixedTarget(core, highlightPrefixes) ?: return null
+    fun isHighlightCommand(raw: String): Boolean =
+        extractPrefixedTarget(stripPolitePrefix(raw.trim()), highlightPrefixes) != null
+
+    private fun matchHighlight(target: String, snapshot: UiSnapshot): AgentAction {
         val targetLower = target.lowercase(Locale.ROOT)
         val stripped = genericUiSuffixes.fold(targetLower) { acc, suffix ->
             if (acc.endsWith(suffix)) acc.removeSuffix(suffix).trim() else acc
@@ -238,9 +249,7 @@ object FastPathRouter {
         } else {
             listOf(target)
         }
-        val best = queries
-            .mapNotNull { bestNodeMatch(it, snapshot.nodes, requireClickable = false) }
-            .maxByOrNull { it.score }
+        val best = bestNodeMatch(queries, snapshot.nodes, requireClickable = false)
         return if (best != null && best.score >= 0.65) {
             AgentAction.HighlightNode(best.node.id, best.node.displayLabel())
         } else {
@@ -298,7 +307,6 @@ object FastPathRouter {
 
     private fun isVisualQuestion(rawOriginal: String, core: String, norm: String): Boolean {
         if (actionStarters.any { norm.startsWith(it) }) return false
-        if (matchAlarmOrTimer(norm) != null) return false
         if (rawOriginal.contains('?') || core.contains('?')) return true
         if (visionQuestionPrefixes.any { norm.startsWith(it) }) return true
         if (visionKeywords.any { norm.contains(it) }) return true
@@ -378,16 +386,10 @@ object FastPathRouter {
         )
         if (searchTarget != null && !norm.startsWith("find the cheapest") && !norm.startsWith("find the best")) {
             val searchNode = snapshot.nodes.firstOrNull { node ->
-                node.editable && (
-                    normalize(node.searchableText()).contains("search") ||
-                        normalize(node.viewId).contains("search")
-                    )
+                node.enabled && node.editable && node.isSearchField()
             } ?: snapshot.nodes.firstOrNull { node ->
-                node.clickable && (
-                    normalize(node.searchableText()).contains("search") ||
-                        normalize(node.viewId).contains("search")
-                    )
-            } ?: snapshot.nodes.firstOrNull { it.editable }
+                node.enabled && node.clickable && node.isSearchField()
+            }
 
             return if (searchNode != null) {
                 AgentAction.TypeText(text = searchTarget, nodeId = searchNode.id, submit = true)
@@ -401,7 +403,7 @@ object FastPathRouter {
             prefixes = listOf("type ", "write ", "enter ", "input ", "tape ", "ecris "),
         )
         if (typeTarget != null) {
-            val editableNode = snapshot.nodes.firstOrNull { it.editable }
+            val editableNode = snapshot.nodes.firstOrNull { it.enabled && it.editable }
             return if (editableNode != null) {
                 AgentAction.TypeText(text = typeTarget, nodeId = editableNode.id, submit = false)
             } else {
@@ -459,9 +461,11 @@ object FastPathRouter {
         query: String,
         nodes: List<UiNode>,
         requireClickable: Boolean,
-    ): ScoredNode? {
-        val qNorm = normalize(query)
-        if (qNorm.isBlank()) return null
+    ): ScoredNode? = bestNodeMatch(listOf(query), nodes, requireClickable)
+
+    private fun bestNodeMatch(queries: List<String>, nodes: List<UiNode>, requireClickable: Boolean): ScoredNode? {
+        val normalized = queries.map(::normalize).filter(String::isNotBlank)
+        if (normalized.isEmpty()) return null
 
         var best: ScoredNode? = null
         for (node in nodes) {
@@ -469,12 +473,11 @@ object FastPathRouter {
             if (requireClickable && !node.clickable && !node.editable) continue
             val label = node.displayLabel()
             if (label.isBlank()) continue
-            val desc = node.contentDescription
-            val textScore = similarity(qNorm, normalize(node.text))
-            val descScore = similarity(qNorm, normalize(desc))
-            val labelScore = similarity(qNorm, normalize(label))
-            var score = max(max(textScore, descScore), labelScore)
+            val primary = normalize(label)
+            val desc = if (node.contentDescription != label) normalize(node.contentDescription) else ""
+            var score = normalized.maxOf { max(similarity(it, primary), similarity(it, desc)) }
             if (node.clickable) score = (score + 0.03).coerceAtMost(1.0)
+            if (score == 1.0) return ScoredNode(node, score)
             if (best == null || score > best.score) {
                 best = ScoredNode(node, score)
             }
@@ -494,10 +497,10 @@ object FastPathRouter {
 
         var best: ScoredApp? = null
         for (app in apps) {
-            val candidates = listOf(app.label) + app.aliases
-            val score = queries.maxOf { q ->
-                candidates.maxOfOrNull { similarity(q, normalize(it)) } ?: 0.0
-            }
+            if (queries.any { it in app.normalizedNames }) return ScoredApp(app, 1.0)
+        }
+        for (app in apps) {
+            val score = queries.maxOf { q -> app.normalizedNames.maxOf { similarity(q, it) } }
             if (best == null || score > best.score) {
                 best = ScoredApp(app, score)
             }
@@ -505,11 +508,13 @@ object FastPathRouter {
         return best
     }
 
+    fun resolveApp(query: String, apps: List<AppEntry>): AppEntry? =
+        bestAppMatch(query, apps)?.takeIf { it.score >= 0.70 }?.app
+
     private fun extractPrefixedTarget(cleaned: String, prefixes: List<String>): String? {
         val lower = normalize(cleaned)
         for (prefix in prefixes) {
-            val pNorm = normalize(prefix)
-            if (lower.startsWith("$pNorm ")) {
+            if (lower.startsWith(prefix)) {
                 val rawTarget = cleaned.drop(prefix.length).trim()
                 if (rawTarget.isNotEmpty()) return rawTarget
             }
@@ -521,19 +526,18 @@ object FastPathRouter {
         if (a.isBlank() || b.isBlank()) return 0.0
         if (a == b) return 1.0
 
-        val aTokens = a.split(' ').filter { it.isNotBlank() }.toSet()
-        val bTokens = b.split(' ').filter { it.isNotBlank() }.toSet()
-        if (aTokens.isNotEmpty() && bTokens.isNotEmpty()) {
-            // Exact phrase contained as whole token sequence
-            if (Regex("""(?<![a-z0-9])${Regex.escape(a)}(?![a-z0-9])""").containsMatchIn(b)) {
-                val ratio = a.length.toDouble() / b.length.toDouble()
-                return (0.76 + 0.22 * ratio).coerceAtMost(0.98)
-            }
-            val overlap = aTokens.intersect(bTokens).size.toDouble()
-            if (overlap > 0.0) {
+        // Both inputs are normalized. Avoid compiling a regex and building sets for every candidate.
+        if (b.contains(a) && " $b ".contains(" $a ")) {
+            val ratio = a.length.toDouble() / b.length
+            return (0.76 + 0.22 * ratio).coerceAtMost(0.98)
+        }
+        if (' ' in a) {
+            val aTokens = a.split(' ').toSet()
+            val bTokens = b.split(' ').toSet()
+            val overlap = aTokens.count { it in bTokens }.toDouble()
+            if (overlap > 0) {
                 val dice = (2.0 * overlap) / (aTokens.size + bTokens.size)
-                val recall = overlap / aTokens.size
-                return (0.6 * dice + 0.4 * recall).coerceAtMost(0.95)
+                return (0.6 * dice + 0.4 * overlap / aTokens.size).coerceAtMost(0.95)
             }
         }
 
@@ -559,12 +563,18 @@ object FastPathRouter {
         return dp[b.length]
     }
 
+    private val marks = Regex("""\p{InCombiningDiacriticalMarks}+""")
+    private val separators = Regex("""[^\p{Alnum}']+""")
+
     internal fun normalize(text: String): String {
-        val decomposed = Normalizer.normalize(text.lowercase(Locale.ROOT), Normalizer.Form.NFD)
-        return decomposed
-            .replace(Regex("""\p{InCombiningDiacriticalMarks}+"""), "")
-            .replace(Regex("""[^\p{Alnum}\s']"""), " ")
-            .replace(Regex("""\s+"""), " ")
+        if (text.isEmpty()) return ""
+        val lower = text.lowercase(Locale.ROOT)
+        if (lower.all { it in 'a'..'z' || it in '0'..'9' || it == ' ' || it == '\'' } &&
+            !lower.contains("  ")
+        ) return lower.trim()
+        return Normalizer.normalize(lower, Normalizer.Form.NFD)
+            .replace(marks, "")
+            .replace(separators, " ")
             .trim()
     }
 }

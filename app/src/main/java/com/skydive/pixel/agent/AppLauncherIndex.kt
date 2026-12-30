@@ -3,18 +3,19 @@ package com.skydive.pixel.agent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.util.Log
+import android.os.SystemClock
 import com.skydive.pixel.accessibility.SkydiveAccessibilityService
 import com.skydive.pixel.core.AppEntry
 import com.skydive.pixel.core.FastPathRouter
 
 class AppLauncherIndex(private val context: Context) {
 
-    @Volatile
     private var cachedApps: List<AppEntry> = emptyList()
+    private var nextRefreshMs = 0L
 
-    fun getApps(forceRefresh: Boolean = false): List<AppEntry> {
-        if (!forceRefresh && cachedApps.isNotEmpty()) return cachedApps
+    @Synchronized
+    fun getApps(): List<AppEntry> {
+        if (SystemClock.elapsedRealtime() < nextRefreshMs) return cachedApps
         val pm = context.packageManager
         val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
         val resolved = pm.queryIntentActivities(intent, PackageManager.MATCH_ALL)
@@ -30,47 +31,25 @@ class AppLauncherIndex(private val context: Context) {
             )
         }.distinctBy { it.packageName }
         cachedApps = entries
+        nextRefreshMs = SystemClock.elapsedRealtime() + 60_000L
         return entries
     }
 
     fun launch(packageName: String, launcherContext: Context = context): Boolean {
-        val launchIntent = context.packageManager.getLaunchIntentForPackage(packageName) ?: run {
-            Log.w("SkydivePixel", "LaunchApp no launch intent for $packageName")
-            return false
-        }
+        val launchIntent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return false
         launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         // Prefer launching from AccessibilityService so Android 14-17 grants BAL exemption.
         val host = SkydiveAccessibilityService.getInstance() ?: launcherContext
         return try {
             host.startActivity(launchIntent)
-            Log.i("SkydivePixel", "LaunchApp $packageName ok=true via=${host.javaClass.simpleName}")
             true
-        } catch (t: Throwable) {
-            Log.w("SkydivePixel", "LaunchApp $packageName failed: ${t.message}")
+        } catch (_: Exception) {
             false
         }
     }
 
-    fun findBestPackageByName(name: String): String? {
-        val qNorm = FastPathRouter.normalize(name)
-        if (qNorm.isBlank()) return null
-        val qStripped = qNorm.removePrefix("google ").trim()
-        val queries = if (qStripped != qNorm && qStripped.isNotBlank()) listOf(qNorm, qStripped) else listOf(qNorm)
-
-        var bestPkg: String? = null
-        var bestScore = 0.0
-        for (app in getApps()) {
-            val candidates = (listOf(app.label) + app.aliases).map { FastPathRouter.normalize(it) }
-            val score = queries.maxOf { q ->
-                candidates.maxOfOrNull { c -> FastPathRouter.similarity(q, c) } ?: 0.0
-            }
-            if (score > bestScore) {
-                bestScore = score
-                bestPkg = app.packageName
-            }
-        }
-        return if (bestScore >= 0.70) bestPkg else null
-    }
+    fun findBestPackageByName(name: String): String? =
+        FastPathRouter.resolveApp(name, getApps())?.packageName
 
     private fun buildAliases(label: String, pkg: String): List<String> = buildList {
         val lower = label.lowercase()
