@@ -8,7 +8,9 @@ Inspired by [Paolo Rosson's demo on a Galaxy Z Fold](https://x.com/redp314/statu
 
 These changes are in development for 1.1.0. The signed 1.0.0 download still uses the name Skydive Pixel.
 
-- "Show me Chrome" circles the icon if it's visible. "Open Chrome" launches the app.
+- Ask "Where's the Send button?" or "Show me the Reviews tab" to highlight a control without using it. Skydive circles icons and underlines wide labels. Use "open" or "tap" to act.
+- Try "Where is NFC?" in Settings or "Where's screen timeout in Settings?" from another app. If the setting is offscreen, Skydive can search Android Settings and mark the matching result. It leaves the setting unchanged.
+- In other apps, Skydive can look up to three pages down a scrollable list. Say "on this screen" to keep the page still.
 - "Scroll and show me more" advances a row of cards or a list when the app exposes one to Android. You can also say "scroll down" or "swipe left".
 - "Nearby restaurants?" can search the current app. "How many minutes are left?" reads the screen. Both use Gemma.
 - Drag the floating pill onto the × to stop listening and hide both the pill and the side mic. Turn **Settings > Floating pill** back on in Skydive to bring them back.

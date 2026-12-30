@@ -5,6 +5,7 @@ import android.content.Intent
 import android.os.SystemClock
 import android.provider.AlarmClock
 import android.util.Log
+import com.skydive.pixel.accessibility.AndroidPointHost
 import com.skydive.pixel.accessibility.SetOfMarkAnnotator
 import com.skydive.pixel.accessibility.SkydiveAccessibilityService
 import com.skydive.pixel.ai.LiteRtVisionEngine
@@ -21,6 +22,9 @@ import com.skydive.pixel.core.AppSearch
 import com.skydive.pixel.core.ExecutionRoute
 import com.skydive.pixel.core.ExecutionStep
 import com.skydive.pixel.core.FastPathRouter
+import com.skydive.pixel.core.Location
+import com.skydive.pixel.core.PointLocator
+import com.skydive.pixel.core.PointStyle
 import com.skydive.pixel.core.SafetyGuard
 import com.skydive.pixel.core.SafetyVerdict
 import com.skydive.pixel.core.ThemeMode
@@ -297,7 +301,7 @@ class AgentOrchestrator private constructor(private val context: Context) {
 
         val service = SkydiveAccessibilityService.getInstance()
         var captured: UiSnapshot? = null
-        val routed = FastPathRouter.route(
+        var routed = FastPathRouter.route(
             transcript,
             readScreen = { (service?.captureUiSnapshot() ?: EMPTY_SCREEN).also { captured = it } },
             listApps = { appIndex.getApps() },
@@ -322,6 +326,31 @@ class AgentOrchestrator private constructor(private val context: Context) {
             }
             logStep(transcript, ExecutionRoute.FAST_PATH, answer, elapsed, sttLatencyMs, "instant")
             return
+        }
+        val initial = captured
+        if (routed is AgentAction.EscalateToVision && service != null && initial != null) {
+            val request = FastPathRouter.pointRequest(transcript)
+            if (request != null) {
+                _uiState.update { it.copy(status = AgentStatus.THINKING, statusMessage = "Looking for ${request.subject}") }
+                val location = PointLocator(AndroidPointHost(service)).locate(request, initial)
+                currentCoroutineContext().ensureActive()
+                when (location) {
+                    is Location.Found -> {
+                        captured = location.screen
+                        routed = AgentAction.HighlightNode(location.node.id, location.node.displayLabel())
+                    }
+                    is Location.CheckImage -> captured = location.screen
+                    is Location.Miss -> {
+                        val elapsed = SystemClock.elapsedRealtime() - startMs
+                        _uiState.update { it.copy(
+                            status = AgentStatus.IDLE, activeAnswer = location.message, statusMessage = location.message,
+                            lastActionTitle = location.message, lastActionMeta = "$elapsed ms",
+                        ) }
+                        logStep(transcript, ExecutionRoute.FAST_PATH, location.message, elapsed, sttLatencyMs)
+                        return
+                    }
+                }
+            }
         }
         if (routed !is AgentAction.EscalateToVision) {
             when (
@@ -645,7 +674,9 @@ class AgentOrchestrator private constructor(private val context: Context) {
             is AgentAction.Scroll -> service?.executeScroll(action) == true
             is AgentAction.TapNode -> service?.executeTapNode(action.nodeId, snapshot) == true
             is AgentAction.TapCoordinate -> service?.executeTapNormalized(action.normX, action.normY, snapshot) == true
-            is AgentAction.HighlightNode -> service?.showHighlightNode(action.nodeId, snapshot) == true
+            is AgentAction.HighlightNode -> service?.showHighlightNode(
+                action.nodeId, snapshot, FastPathRouter.pointRequest(userCommand)?.style ?: PointStyle.AUTO,
+            ) == true
             is AgentAction.HighlightCoordinate -> service?.showHighlightNormalized(action.normX, action.normY) == true
             is AgentAction.SetAlarm -> launchAlarmIntent(action, service)
             is AgentAction.SetTimer -> launchTimerIntent(action, service)
@@ -739,7 +770,7 @@ class AgentOrchestrator private constructor(private val context: Context) {
     private fun describeAction(action: AgentAction): String = when (action) {
         is AgentAction.TapNode -> "Tapped ${action.label.ifBlank { "#${action.nodeId}" }}"
         is AgentAction.TapCoordinate -> action.reason.ifBlank { "Tapped screen" }
-        is AgentAction.HighlightNode -> "Circled ${action.label.ifBlank { "#${action.nodeId}" }}"
+        is AgentAction.HighlightNode -> "Highlighted ${action.label.ifBlank { "#${action.nodeId}" }}"
         is AgentAction.HighlightCoordinate -> action.reason.ifBlank { "Circled on screen" }
         is AgentAction.SetAlarm -> {
             if (action.hour != null && action.minute != null) {

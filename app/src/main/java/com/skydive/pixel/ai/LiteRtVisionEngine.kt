@@ -334,7 +334,7 @@ Return one short JSON object. No explanations. Examples:
 {"action":"answer","text":"..."}
 {"action":"done","summary":"..."}
 {"action":"blocked","reason":"..."}
-Prefer tap with the numbered badge ID. Coordinates use 0 to 1000. Use circle or circle_xy when asked to circle, highlight, or where something is on screen (without tapping). If target app is not on screen, use launch_app. Never guess an unrelated icon.
+For pointing or locating, return only circle, circle_xy or an answer if missing. Never tap or launch for these requests. For explicit taps prefer a numbered badge ID. Coordinates use 0 to 1000. Use launch_app only for an explicit request to open an app. Never guess an unrelated icon.
         """.trimIndent()
     }
 }

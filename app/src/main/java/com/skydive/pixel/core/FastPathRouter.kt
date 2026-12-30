@@ -46,21 +46,6 @@ object FastPathRouter {
         "ouvre ", "clique ", "entoure ", "surligne ", "cherche ", "mets ", "regle ", "ou est ",
     )
 
-    private val highlightPrefixes = listOf(
-        "show me where the ", "show me where ", "show me the ", "show me ", "show the ", "show ",
-        "underline the ", "underline ", "montre moi le ", "montre moi la ", "montre moi ",
-        "draw a circle around the ", "draw a circle around ",
-        "circle around the ", "circle around ", "circle the ", "circle ",
-        "highlight the ", "highlight ",
-        "point to the ", "point to ", "point at the ", "point at ",
-        "where is the ", "where is ", "where's the ", "where's ",
-        "wheres the ", "wheres ", "where are the ", "where are ",
-        "ou est le ", "ou est la ", "ou est l'", "ou est ",
-        "entoure le ", "entoure la ", "entoure l'", "entoure ", "surligne ",
-    )
-
-    private val genericUiSuffixes = listOf(" icon", " button", " app", " tab", " setting", " settings", " option")
-
     private val ordinalMap = mapOf(
         "first" to 0, "1st" to 0, "premier" to 0, "premiere" to 0,
         "second" to 1, "2nd" to 1, "deuxieme" to 1,
@@ -90,14 +75,14 @@ object FastPathRouter {
 
         val norm = normalize(core)
 
-        // 1. Immediate STOP / CANCEL
-        if (isNormalizedStop(norm)) {
-            return AgentAction.Stop
-        }
-
-        // "Show more" advances a list. "Show me X" only points, even if X is an installed app.
+        // A control may itself be named Stop or Cancel. Pointing must never activate it.
         matchScroll(norm)?.let { return it }
-        extractPrefixedTarget(core, highlightPrefixes)?.let { return matchHighlight(it, snapshot) }
+        PointRequest.parse(core)?.let { request ->
+            val node = request.find(snapshot)
+            if (node != null) return AgentAction.HighlightNode(node.id, node.displayLabel())
+            return AgentAction.EscalateToVision("Locate ${request.target}")
+        }
+        if (isNormalizedStop(norm)) return AgentAction.Stop
 
         // 3. Alarm / timer intents (deterministic Clock intent, never guess icons)
         matchAlarmOrTimer(norm)?.let { return it }
@@ -201,7 +186,7 @@ object FastPathRouter {
         "search ", "look up ", "find ", "cherche ", "recherche ",
     )
 
-    fun isStopCommand(raw: String): Boolean = isNormalizedStop(normalize(raw))
+    fun isStopCommand(raw: String): Boolean = isNormalizedStop(normalize(raw)) && !isHighlightCommand(raw)
 
     private fun isNormalizedStop(norm: String): Boolean {
         if (norm in stopKeywords) return true
@@ -235,31 +220,15 @@ object FastPathRouter {
 
     private fun stripPolitePrefix(cleaned: String): String = spokenLeadIn.replaceFirst(cleaned, "")
 
-    fun highlightTarget(raw: String): String? {
-        val core = stripPolitePrefix(raw.trim().trimEnd('.', '!', ',', '?'))
+    internal fun pointRequest(raw: String): PointRequest? {
+        val core = stripPolitePrefix(raw.trim().trimEnd('.', '!', ',', '?')).trim()
         if (moreRequest.containsMatchIn(normalize(core))) return null
-        return extractPrefixedTarget(core, highlightPrefixes)
+        return PointRequest.parse(core)
     }
 
-    fun isHighlightCommand(raw: String): Boolean = highlightTarget(raw) != null
+    fun highlightTarget(raw: String): String? = pointRequest(raw)?.target
 
-    private fun matchHighlight(target: String, snapshot: UiSnapshot): AgentAction {
-        val targetLower = target.lowercase(Locale.ROOT)
-        val stripped = genericUiSuffixes.fold(targetLower) { acc, suffix ->
-            if (acc.endsWith(suffix)) acc.removeSuffix(suffix).trim() else acc
-        }.trim()
-        val queries = if (stripped.isNotBlank() && stripped != targetLower) {
-            listOf(target, stripped)
-        } else {
-            listOf(target)
-        }
-        val best = bestNodeMatch(queries, snapshot.nodes, requireClickable = false)
-        return if (best != null && best.score >= 0.65) {
-            AgentAction.HighlightNode(best.node.id, best.node.displayLabel())
-        } else {
-            AgentAction.EscalateToVision("Circle/highlight \"$target\" on screen")
-        }
-    }
+    fun isHighlightCommand(raw: String): Boolean = pointRequest(raw) != null
 
     private fun matchAlarmOrTimer(norm: String): AgentAction? {
         val alarmPhrases = listOf(
@@ -310,7 +279,7 @@ object FastPathRouter {
     }
 
     private fun isVisualQuestion(rawOriginal: String, core: String, norm: String): Boolean {
-        if (highlightPrefixes.any { norm.startsWith(it) } || matchScroll(norm) != null) return false
+        if (PointRequest.parse(core) != null || matchScroll(norm) != null) return false
         if (actionStarters.any { norm.startsWith(it) }) return false
         if (rawOriginal.contains('?') || core.contains('?')) return true
         if (visionQuestionPrefixes.any { norm.startsWith(it) }) return true

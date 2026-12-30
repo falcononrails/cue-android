@@ -14,6 +14,7 @@ import com.skydive.pixel.agent.AgentOrchestrator
 import com.skydive.pixel.core.AgentAction
 import com.skydive.pixel.core.AgentUiState
 import com.skydive.pixel.core.NavigateTarget
+import com.skydive.pixel.core.PointStyle
 import com.skydive.pixel.core.ScrollDirection
 import com.skydive.pixel.core.UiSnapshot
 import kotlin.coroutines.resume
@@ -210,15 +211,19 @@ class SkydiveAccessibilityService : AccessibilityService() {
         return clicked
     }
 
-    fun showHighlightNode(nodeId: Int, snapshot: UiSnapshot): Boolean {
+    fun showHighlightNode(nodeId: Int, snapshot: UiSnapshot, style: PointStyle = PointStyle.AUTO): Boolean {
         val target = snapshot.findNodeById(nodeId) ?: return false
+        val root = rootInActiveWindow ?: return false
+        if (root.windowId != snapshot.windowId || root.packageName?.toString() != snapshot.packageName) return false
         val bounds = RectF(
             target.boundsLeft.toFloat(),
             target.boundsTop.toFloat(),
             target.boundsRight.toFloat(),
             target.boundsBottom.toFloat(),
         )
-        actionOverlay?.showCircle(target.centerX(), target.centerY(), bounds)
+        val underline = style == PointStyle.UNDERLINE || (style == PointStyle.AUTO &&
+            target.text.isNotBlank() && bounds.width() > bounds.height() * 2 && bounds.height() < resources.displayMetrics.density * 48)
+        actionOverlay?.showHighlight(target.centerX(), target.centerY(), bounds, underline) ?: return false
         return true
     }
 
@@ -226,7 +231,7 @@ class SkydiveAccessibilityService : AccessibilityService() {
         val (w, h) = screenSize()
         val x = (normX.coerceIn(0, 1000) / 1000f) * w
         val y = (normY.coerceIn(0, 1000) / 1000f) * h
-        actionOverlay?.showCircle(x, y, null)
+        actionOverlay?.showHighlight(x, y, null)
         return true
     }
 

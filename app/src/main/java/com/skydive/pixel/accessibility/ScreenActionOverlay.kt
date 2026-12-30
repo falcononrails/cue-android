@@ -65,11 +65,11 @@ class ScreenActionOverlay(
         }
     }
 
-    fun showCircle(x: Float, y: Float, bounds: RectF? = null) {
+    fun showHighlight(x: Float, y: Float, bounds: RectF? = null, underline: Boolean = false) {
         handler.post {
             val view = canvasView ?: return@post
             val (fromX, fromY) = view.lastCursorPosition()
-            view.setEffect(Effect.Circle(fromX, fromY, x, y, bounds))
+            view.setEffect(Effect.Highlight(fromX, fromY, x, y, bounds, underline))
             view.updateCursorPosition(x, y)
             startAnim(view, durationMs = 3200L)
         }
@@ -145,12 +145,13 @@ class ScreenActionOverlay(
             val y: Float,
             val bounds: RectF?,
         ) : Effect()
-        data class Circle(
+        data class Highlight(
             val fromX: Float,
             val fromY: Float,
             val x: Float,
             val y: Float,
             val bounds: RectF?,
+            val underline: Boolean,
         ) : Effect()
         data class Swipe(val sx: Float, val sy: Float, val ex: Float, val ey: Float) : Effect()
         data class Blocked(val bounds: RectF?, val x: Float, val y: Float) : Effect()
@@ -254,7 +255,7 @@ class ScreenActionOverlay(
                     }
                 }
 
-                is Effect.Circle -> {
+                is Effect.Highlight -> {
                     val glideEnd = 0.15f
                     val drawEnd = 0.40f
                     val holdEnd = 0.93f
@@ -278,12 +279,24 @@ class ScreenActionOverlay(
                         } else {
                             (1f - (progress - holdEnd) / (1f - holdEnd)).coerceIn(0f, 1f)
                         }
+                        circleHaloPaint.color = withAlpha(Color.BLACK, (alphaScale * 172).toInt())
+                        circlePaint.color = withAlpha(accentColor, (alphaScale * 245).toInt())
+                        val inset = circleHaloPaint.strokeWidth / 2f
+                        if (e.underline && e.bounds != null) {
+                            val left = e.bounds.left.coerceAtLeast(inset)
+                            val right = e.bounds.right.coerceAtMost(width - inset)
+                            val y = e.bounds.bottom.coerceAtMost(height - inset)
+                            val tip = left + (right - left) * sweepFraction
+                            canvas.drawLine(left, y, tip, y, circleHaloPaint)
+                            canvas.drawLine(left, y, tip, y, circlePaint)
+                            return
+                        }
                         val pad = dp(10f)
                         val minRadius = dp(38f)
                         val oval = scratchBounds
                         if (e.bounds != null) {
                             val halfW = (e.bounds.width() * 0.5f + pad).coerceAtLeast(minRadius)
-                            val halfH = (e.bounds.height() * 0.5f + pad).coerceAtLeast(minRadius)
+                            val halfH = (e.bounds.height() * 0.5f + dp(5f)).coerceAtLeast(dp(18f))
                             val cx = e.bounds.centerX()
                             val cy = e.bounds.centerY()
                             oval.set(cx - halfW, cy - halfH, cx + halfW, cy + halfH)
@@ -291,11 +304,8 @@ class ScreenActionOverlay(
                             oval.set(e.x - minRadius, e.y - minRadius, e.x + minRadius, e.y + minRadius)
                         }
                         // Keep the full stroke visible around edge-to-edge rows and on white screens.
-                        val inset = circleHaloPaint.strokeWidth / 2f
                         oval.intersect(inset, inset, width - inset, height - inset)
                         val sweepAngle = 360f * sweepFraction
-                        circleHaloPaint.color = withAlpha(Color.BLACK, (alphaScale * 172).toInt())
-                        circlePaint.color = withAlpha(accentColor, (alphaScale * 245).toInt())
                         canvas.drawArc(oval, -90f, sweepAngle, false, circleHaloPaint)
                         canvas.drawArc(oval, -90f, sweepAngle, false, circlePaint)
                     }

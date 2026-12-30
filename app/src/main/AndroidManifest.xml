@@ -8,6 +8,12 @@
     <!-- Required on Android 11+ to index launchable apps for zero-model "open <app>" routing -->
     <queries>
         <intent>
+            <action android:name="android.settings.SETTINGS" />
+        </intent>
+        <intent>
+            <action android:name="android.settings.APP_SEARCH_SETTINGS" />
+        </intent>
+        <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
