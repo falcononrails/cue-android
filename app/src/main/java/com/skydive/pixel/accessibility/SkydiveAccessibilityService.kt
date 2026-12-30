@@ -15,13 +15,18 @@ import com.skydive.pixel.core.AgentUiState
 import com.skydive.pixel.core.NavigateTarget
 import com.skydive.pixel.core.ScrollDirection
 import com.skydive.pixel.core.UiSnapshot
+import kotlin.coroutines.resume
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.asExecutor
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.concurrent.atomic.AtomicReference
-import kotlin.coroutines.resume
 
 class SkydiveAccessibilityService : AccessibilityService() {
 
@@ -77,8 +82,10 @@ class SkydiveAccessibilityService : AccessibilityService() {
         edgeMicHandle = null
         overlay?.remove()
         overlay = null
-        instanceRef.compareAndSet(this, null)
-        _isConnected.value = false
+        if (instanceRef.compareAndSet(this, null)) {
+            _isConnected.value = false
+            AgentOrchestrator.getInstance(applicationContext).stopNow("Accessibility disconnected")
+        }
         super.onDestroy()
     }
 
@@ -111,31 +118,38 @@ class SkydiveAccessibilityService : AccessibilityService() {
         actionOverlay?.clearImmediately()
         overlay?.hideTemporarily(true)
         edgeMicHandle?.hideTemporarily(true)
-        delay(45L)
         return try {
-            suspendCancellableCoroutine { cont ->
-                takeScreenshot(
-                    Display.DEFAULT_DISPLAY,
-                    mainExecutor,
-                    object : TakeScreenshotCallback {
-                        override fun onSuccess(screenshot: ScreenshotResult) {
-                            val buffer = screenshot.hardwareBuffer
-                            val bitmap = try {
-                                val hw = Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
-                                hw?.copy(Bitmap.Config.ARGB_8888, false).also { hw?.recycle() }
-                            } catch (_: Exception) {
-                                null
-                            } finally {
-                                buffer.close()
+            delay(35L)
+            withTimeoutOrNull(2_000L) {
+                suspendCancellableCoroutine { cont ->
+                    takeScreenshot(
+                        Display.DEFAULT_DISPLAY,
+                        Dispatchers.Default.asExecutor(),
+                        object : TakeScreenshotCallback {
+                            override fun onSuccess(screenshot: ScreenshotResult) {
+                                val buffer = screenshot.hardwareBuffer
+                                val bitmap = try {
+                                    if (!cont.isActive) return
+                                    val hw = Bitmap.wrapHardwareBuffer(buffer, screenshot.colorSpace)
+                                    try {
+                                        hw?.copy(Bitmap.Config.ARGB_8888, false)
+                                    } finally {
+                                        hw?.recycle()
+                                    }
+                                } catch (_: Exception) {
+                                    null
+                                } finally {
+                                    buffer.close()
+                                }
+                                cont.resume(bitmap) { _, value, _ -> value?.recycle() }
                             }
-                            if (cont.isActive) cont.resume(bitmap)
-                        }
 
-                        override fun onFailure(errorCode: Int) {
-                            if (cont.isActive) cont.resume(null)
-                        }
-                    },
-                )
+                            override fun onFailure(errorCode: Int) {
+                                if (cont.isActive) cont.resume(null)
+                            }
+                        },
+                    )
+                }
             }
         } finally {
             overlay?.hideTemporarily(false)
@@ -154,7 +168,14 @@ class SkydiveAccessibilityService : AccessibilityService() {
         return dispatchGestureSuspend(gesture)
     }
 
-    suspend fun executeTapNormalized(normX: Int, normY: Int): Boolean {
+    suspend fun executeTapNormalized(normX: Int, normY: Int, snapshot: UiSnapshot): Boolean {
+        // A model's coordinates may be seconds old. Never replay a tap against a changed screen.
+        val current = captureUiSnapshot()
+        if (snapshot.packageName.isBlank() || current.windowId != snapshot.windowId ||
+            current.packageName != snapshot.packageName || current.nodes != snapshot.nodes ||
+            current.screenWidth != snapshot.screenWidth || current.screenHeight != snapshot.screenHeight
+        ) return false
+        currentCoroutineContext().ensureActive()
         val (w, h) = screenSize()
         val x = (normX.coerceIn(0, 1000) / 1000f) * w
         val y = (normY.coerceIn(0, 1000) / 1000f) * h
@@ -169,18 +190,16 @@ class SkydiveAccessibilityService : AccessibilityService() {
             target.boundsRight.toFloat(),
             target.boundsBottom.toFloat(),
         )
-        actionOverlay?.showTap(target.centerX(), target.centerY(), bounds)
-
-        var live = AccessibilityTreeExtractor.findMatchingLiveNode(rootInActiveWindow, target)
-        while (live != null && !live.isClickable) {
-            live = live.parent
-        }
-        if (live != null && live.isClickable) {
-            if (live.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
-                return true
-            }
-        }
-        return executeTap(target.centerX(), target.centerY(), bounds)
+        var live = AccessibilityTreeExtractor.findMatchingLiveNode(rootInActiveWindow, target, snapshot)
+            ?: return false
+        currentCoroutineContext().ensureActive()
+        if (!target.clickable) return executeTap(target.centerX(), target.centerY(), bounds)
+        while (!live.isClickable) live = live.parent ?: return false
+        if (!live.isEnabled || live.isPassword || live.packageName?.toString() != snapshot.packageName) return false
+        currentCoroutineContext().ensureActive()
+        val clicked = live.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        if (clicked) actionOverlay?.showTap(target.centerX(), target.centerY(), bounds)
+        return clicked
     }
 
     fun showHighlightNode(nodeId: Int, snapshot: UiSnapshot): Boolean {
@@ -229,31 +248,46 @@ class SkydiveAccessibilityService : AccessibilityService() {
         snapshot: UiSnapshot,
         submit: Boolean,
     ): Boolean {
-        val targetNode = nodeId?.let { snapshot.findNodeById(it) }
-            ?: snapshot.nodes.firstOrNull { it.editable }
-        var live = targetNode?.let { AccessibilityTreeExtractor.findMatchingLiveNode(rootInActiveWindow, it) }
-
-        if (live != null && !live.isEditable && targetNode != null) {
-            // e.g., Search bar placeholder button -> click to expand, then find focused editable node
-            executeTapNode(targetNode.id, snapshot)
-            delay(280L)
-            live = findFocusedEditable(rootInActiveWindow)
-        } else if (live == null) {
-            live = findFocusedEditable(rootInActiveWindow)
+        val target = if (nodeId == null) snapshot.nodes.singleOrNull { it.editable && it.enabled }
+            else snapshot.findNodeById(nodeId)
+        if (target == null) return false
+        var live = AccessibilityTreeExtractor.findMatchingLiveNode(rootInActiveWindow, target, snapshot)
+            ?: return false
+        if (!live.isEditable) {
+            // Only a known search affordance may expand into a different control.
+            if (!target.isSearchField() || !executeTapNode(target.id, snapshot)) return false
+            live = withTimeoutOrNull(650L) {
+                var field: AccessibilityNodeInfo? = null
+                while (field == null) {
+                    delay(32L)
+                    val root = rootInActiveWindow ?: continue
+                    if (root.packageName?.toString() != snapshot.packageName) return@withTimeoutOrNull null
+                    field = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf {
+                        it.isEditable && it.isEnabled && it.isVisibleToUser && !it.isPassword &&
+                            it.packageName?.toString() == snapshot.packageName
+                    }
+                }
+                field
+            } ?: return false
         }
 
-        if (live == null) return false
-
+        currentCoroutineContext().ensureActive()
         live.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
         val args = Bundle().apply {
             putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         }
-        val ok = live.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
-        if (submit) {
-            delay(150L)
-            live.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+        if (!live.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return false
+        if (!submit) return true
+        // Never submit an old value after a rejected edit or a window change.
+        repeat(5) {
+            delay(32L)
+            if (rootInActiveWindow?.windowId != live.windowId || !live.refresh() || live.isPassword) return false
+            if (live.isFocused && live.text?.toString() == text) {
+                currentCoroutineContext().ensureActive()
+                return live.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+            }
         }
-        return ok
+        return false
     }
 
     suspend fun executeScroll(direction: ScrollDirection): Boolean {
@@ -282,26 +316,6 @@ class SkydiveAccessibilityService : AccessibilityService() {
             NavigateTarget.QUICK_SETTINGS -> GLOBAL_ACTION_QUICK_SETTINGS
         }
         return performGlobalAction(action)
-    }
-
-    private fun findFocusedEditable(root: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
-        if (root == null) return null
-        if (root.isEditable && root.isVisibleToUser && root.isFocused) return root
-        var fallback: AccessibilityNodeInfo? = null
-        if (root.isEditable && root.isVisibleToUser) fallback = root
-        for (i in 0 until root.childCount) {
-            val child = try {
-                root.getChild(i)
-            } catch (_: Exception) {
-                null
-            }
-            val found = findFocusedEditable(child)
-            if (found != null) {
-                if (found.isFocused) return found
-                if (fallback == null) fallback = found
-            }
-        }
-        return fallback
     }
 
     private suspend fun dispatchGestureSuspend(gesture: GestureDescription): Boolean =

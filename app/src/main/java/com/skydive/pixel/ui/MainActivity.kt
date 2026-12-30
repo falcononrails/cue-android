@@ -9,7 +9,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.core.content.ContextCompat
@@ -34,10 +34,10 @@ class MainActivity : ComponentActivity() {
         refreshPermissions()
 
         setContent {
-            val uiState by orchestrator.uiState.collectAsState()
-            val installed by orchestrator.installedModelIds.collectAsState()
-            val downloads by orchestrator.downloadManager.activeDownloads.collectAsState()
-            val a11yConnected by SkydiveAccessibilityService.isConnected.collectAsState()
+            val uiState by orchestrator.uiState.collectAsStateWithLifecycle()
+            val installed by orchestrator.installedModelIds.collectAsStateWithLifecycle()
+            val downloads by orchestrator.downloadManager.activeDownloads.collectAsStateWithLifecycle()
+            val a11yConnected by SkydiveAccessibilityService.isConnected.collectAsStateWithLifecycle()
 
             SkydivePixelTheme(
                 themeMode = uiState.themeMode,
@@ -76,7 +76,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         refreshPermissions()
-        orchestrator.refreshInstalledModels()
+        orchestrator.refreshModelsAsync()
     }
 
     private fun refreshPermissions() {

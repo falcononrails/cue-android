@@ -30,11 +30,13 @@ object AccessibilityTreeExtractor {
         val collected = mutableListOf<UiNode>()
         val seenKeys = mutableSetOf<String>()
         var nextId = 1
+        val path = mutableListOf<Int>()
+        var remaining = 1_000
 
         fun walk(node: AccessibilityNodeInfo?, ancestorClickable: Boolean) {
-            if (node == null || collected.size >= MAX_NODES) return
+            if (node == null || collected.size >= MAX_NODES || path.size > 64 || --remaining < 0) return
             val pkg = node.packageName?.toString().orEmpty()
-            if (pkg == ignoredPackage) return
+            if (pkg == ignoredPackage || node.isPassword) return
 
             val effectiveClickable = node.isClickable || ancestorClickable
 
@@ -86,6 +88,7 @@ object AccessibilityTreeExtractor {
                                         node.isChecked
                                     },
                                     enabled = node.isEnabled,
+                                    path = path.toList(),
                                 ),
                             )
                         }
@@ -95,14 +98,16 @@ object AccessibilityTreeExtractor {
 
             val childCount = node.childCount
             for (i in 0 until childCount) {
-                if (collected.size >= MAX_NODES) break
+                if (collected.size >= MAX_NODES || remaining <= 0) break
                 val child = try {
                     node.getChild(i)
                 } catch (_: Exception) {
                     null
                 }
                 if (child != null) {
+                    path.add(i)
                     walk(child, effectiveClickable)
+                    path.removeAt(path.lastIndex)
                 }
             }
         }
@@ -114,46 +119,41 @@ object AccessibilityTreeExtractor {
             screenWidth = screenWidth,
             screenHeight = screenHeight,
             nodes = collected,
+            windowId = root.windowId,
         )
     }
 
-    /**
-     * Finds the live [AccessibilityNodeInfo] whose bounds best match the target [UiNode].
-     */
-    fun findMatchingLiveNode(root: AccessibilityNodeInfo?, target: UiNode): AccessibilityNodeInfo? {
-        if (root == null) return null
-        val rect = Rect()
+    /** Follow the captured child indices, then verify the live control before touching it. */
+    fun findMatchingLiveNode(
+        root: AccessibilityNodeInfo?,
+        target: UiNode,
+        snapshot: UiSnapshot,
+    ): AccessibilityNodeInfo? {
+        var node = root ?: return null
+        if (!target.enabled || node.windowId != snapshot.windowId ||
+            node.packageName?.toString() != snapshot.packageName
+        ) return null
+        for (index in target.path) {
+            if (index >= node.childCount) return null
+            node = node.getChild(index) ?: return null
+        }
+        if (!node.refresh() || !node.isEnabled || !node.isVisibleToUser || node.isPassword ||
+            node.packageName?.toString().orEmpty() != target.packageName ||
+            node.viewIdResourceName.orEmpty() != target.viewId ||
+            node.isEditable != target.editable ||
+            node.text?.toString()?.trim().orEmpty() != target.text ||
+            node.contentDescription?.toString()?.trim().orEmpty() != target.contentDescription ||
+            node.hintText?.toString()?.trim().orEmpty() != target.hintText
+        ) return null
 
-        fun search(node: AccessibilityNodeInfo?): AccessibilityNodeInfo? {
-            if (node == null || !node.isVisibleToUser) return null
-            node.getBoundsInScreen(rect)
-            val boundsMatch = kotlin.math.abs(rect.left - target.boundsLeft) <= 8 &&
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        if (!rect.intersect(0, 0, snapshot.screenWidth, snapshot.screenHeight)) return null
+        return node.takeIf {
+            kotlin.math.abs(rect.left - target.boundsLeft) <= 8 &&
                 kotlin.math.abs(rect.top - target.boundsTop) <= 8 &&
                 kotlin.math.abs(rect.right - target.boundsRight) <= 8 &&
                 kotlin.math.abs(rect.bottom - target.boundsBottom) <= 8
-
-            if (boundsMatch) {
-                val label = node.text?.toString()?.trim().orEmpty()
-                    .ifEmpty { node.contentDescription?.toString()?.trim().orEmpty() }
-                if (target.displayLabel().isEmpty() || label.equals(target.displayLabel(), ignoreCase = true) ||
-                    node.isEditable == target.editable
-                ) {
-                    return node
-                }
-            }
-
-            for (i in 0 until node.childCount) {
-                val child = try {
-                    node.getChild(i)
-                } catch (_: Exception) {
-                    null
-                }
-                val found = search(child)
-                if (found != null) return found
-            }
-            return null
         }
-
-        return search(root)
     }
 }

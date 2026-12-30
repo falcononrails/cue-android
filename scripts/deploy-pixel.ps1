@@ -8,7 +8,6 @@ if (-not (Test-Path $adb)) {
 
 Push-Location $root
 try {
-    & "$PSScriptRoot\setup-deps.ps1"
     Write-Host "Building debug APK..."
     .\gradlew.bat assembleDebug
     if ($LASTEXITCODE -ne 0) { throw "Gradle build failed" }
@@ -19,8 +18,8 @@ try {
     Write-Host "Checking connected devices..."
     $devices = & $adb devices
     Write-Host $devices
-    if ($devices -notmatch '\tdevice') {
-        Write-Warning "No authorized Android device found. Plug in your Pixel 11 Pro and accept the USB debugging prompt, then re-run this script."
+    if (@($devices -match '\tdevice$').Count -ne 1) {
+        Write-Warning "Connect one Pixel and accept the USB debugging prompt."
         exit 1
     }
 
@@ -28,13 +27,13 @@ try {
     & $adb install -r -g $apk
     if ($LASTEXITCODE -ne 0) { throw "adb install failed" }
 
-    & $adb shell pm grant com.skydive.pixel android.permission.RECORD_AUDIO 2>$null
-    & $adb shell am start -n com.skydive.pixel/.ui.MainActivity
+    & $adb shell am start -W -n com.skydive.pixel/.ui.MainActivity
+    if ($LASTEXITCODE -ne 0) { throw "Could not start Skydive" }
 
     Write-Host ""
     Write-Host "Installed & launched Skydive Pixel!"
-    Write-Host "Next step on your Pixel 11 Pro:"
-    Write-Host "  Enable 'Skydive Pixel Voice Agent' in Settings -> Accessibility -> Installed apps"
+    Write-Host "On your Pixel:"
+    Write-Host "  Enable 'Skydive Pixel' in Settings -> Accessibility -> Installed apps"
 } finally {
     Pop-Location
 }

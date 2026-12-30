@@ -1,0 +1,76 @@
+[
+  {
+    "id": "gemma-4-e2b-tensor-g6",
+    "title": "Gemma 4 E2B",
+    "subtitle": "Tensor G6 NPU",
+    "kind": "VLM_LITERT",
+    "tensor": "Tensor G6",
+    "downloadUrl": "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/c6a1202a829ddd234650c1adaebfa7215c935c8b/gemma-4-E2B-it_Google_Tensor_G6.litertlm",
+    "filename": "gemma-4-E2B-it_Google_Tensor_G6.litertlm",
+    "sizeBytes": 3453960202,
+    "sha256": "d6cbe8d625f4965a8c32565f65ae774d19598d0d967a4c2101a7e04988daaf58"
+  },
+  {
+    "id": "gemma-4-e2b-tensor-g5",
+    "title": "Gemma 4 E2B",
+    "subtitle": "Tensor G5 NPU",
+    "kind": "VLM_LITERT",
+    "tensor": "Tensor G5",
+    "downloadUrl": "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/c6a1202a829ddd234650c1adaebfa7215c935c8b/gemma-4-E2B-it_Google_Tensor_G5.litertlm",
+    "filename": "gemma-4-E2B-it_Google_Tensor_G5.litertlm",
+    "sizeBytes": 3206299658,
+    "sha256": "72d056066f34362adcecf6b76995de67ad899f6f33dfe9079593c1acd2984191"
+  },
+  {
+    "id": "gemma-4-e2b-general",
+    "title": "Gemma 4 E2B",
+    "subtitle": "GPU or CPU",
+    "kind": "VLM_LITERT",
+    "tensor": null,
+    "downloadUrl": "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/c6a1202a829ddd234650c1adaebfa7215c935c8b/gemma-4-E2B-it.litertlm",
+    "filename": "gemma-4-E2B-it.litertlm",
+    "sizeBytes": 2481831936,
+    "sha256": "3bbd6af6e175fec302cf1a0ebbbf13a0dd15a446215e20abec980042d9f27415"
+  },
+  {
+    "id": "gemma-4-e4b-general",
+    "title": "Gemma 4 E4B",
+    "subtitle": "GPU or CPU",
+    "kind": "VLM_LITERT",
+    "tensor": null,
+    "downloadUrl": "https://huggingface.co/litert-community/gemma-4-E4B-it-litert-lm/resolve/b36a48015f01c40eb6f973fc4dd3b7e67d1f734e/gemma-4-E4B-it.litertlm",
+    "filename": "gemma-4-E4B-it.litertlm",
+    "sizeBytes": 3486040064,
+    "sha256": "5fe10535721076d52470ace26f54952b1648fbbaf5e56f707e5432a74dc5bd1d"
+  },
+  {
+    "id": "parakeet-tdt-v3-int8",
+    "title": "Parakeet TDT v3",
+    "subtitle": "English, French and 23 other languages",
+    "kind": "STT_SHERPA_ARCHIVE",
+    "downloadUrl": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2",
+    "filename": "sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2",
+    "sizeBytes": 488140948,
+    "sha256": "45894326b0394a80b928be7f80dad937e94275acd0ebbd8de356c95f4d539f9d"
+  },
+  {
+    "id": "moonshine-tiny-en-int8",
+    "title": "Moonshine Tiny",
+    "subtitle": "English only",
+    "kind": "STT_SHERPA_ARCHIVE",
+    "downloadUrl": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-moonshine-tiny-en-int8.tar.bz2",
+    "filename": "sherpa-onnx-moonshine-tiny-en-int8.tar.bz2",
+    "sizeBytes": 107600538,
+    "sha256": "d5fe6ec4334fef36255b2a4010412cad4c007e33103fec62fb5d17cad88086f2"
+  },
+  {
+    "id": "silero-vad-v5",
+    "title": "Silero VAD v5",
+    "subtitle": "Voice detection",
+    "kind": "VAD_ONNX",
+    "downloadUrl": "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad_v5.onnx",
+    "filename": "silero_vad_v5.onnx",
+    "sizeBytes": 2313101,
+    "sha256": "6b99cbfd39246b6706f98ec13c7c50c6b299181f2474fa05cbc8046acc274396"
+  }
+]

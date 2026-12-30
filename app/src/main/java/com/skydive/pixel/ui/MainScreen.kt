@@ -234,14 +234,14 @@ private fun HomeTab(
                     Spacer(Modifier.width(16.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (isLive) "Listening live" else "Tap to talk",
+                            text = if (isLive) "Listening" else "Tap to talk",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
                             color = fgColor,
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            text = if (isLive) "Say \"stop\" or tap to finish" else "Runs offline on Tensor G6",
+                            text = if (isLive) "Say \"stop\" or tap to finish" else "Try “Open Maps” or “What time is it?”",
                             style = MaterialTheme.typography.bodyMedium,
                             color = fgColor.copy(alpha = 0.8f),
                         )
@@ -278,7 +278,7 @@ private fun HomeTab(
                             Text(
                                 text = when (uiState.status) {
                                     AgentStatus.COUNTDOWN -> "Confirm action"
-                                    AgentStatus.BLOCKED -> "Payment blocked"
+                                    AgentStatus.BLOCKED -> "Action blocked"
                                     AgentStatus.ERROR -> "Couldn't complete"
                                     else -> "Answer"
                                 },
@@ -330,7 +330,7 @@ private fun HomeTab(
                 if (key == "a11y") {
                     SetupItem(index, missingSetup.size, Icons.Rounded.AccessibilityNew, "Accessibility", "Read and tap the screen", onOpenAccessibilitySettings)
                 } else {
-                    SetupItem(index, missingSetup.size, Icons.Rounded.MicNone, "Microphone", "Local voice input", onRequestMic)
+                    SetupItem(index, missingSetup.size, Icons.Rounded.MicNone, "Microphone", "Let Skydive hear your commands", onRequestMic)
                 }
             }
         }
@@ -388,13 +388,13 @@ private fun ActivityItem(index: Int, count: Int, step: ExecutionStep) {
     }
     val icon = when (step.route) {
         ExecutionRoute.FAST_PATH -> Icons.Rounded.AutoAwesome
-        ExecutionRoute.VISION_NPU -> Icons.Rounded.Psychology
+        ExecutionRoute.VISION -> Icons.Rounded.Psychology
         ExecutionRoute.SAFETY -> Icons.Rounded.Shield
         ExecutionRoute.SYSTEM -> Icons.Rounded.CheckCircle
     }
     val iconTint = when (step.route) {
         ExecutionRoute.SAFETY -> MaterialTheme.colorScheme.error
-        ExecutionRoute.VISION_NPU -> MaterialTheme.colorScheme.tertiary
+        ExecutionRoute.VISION -> MaterialTheme.colorScheme.tertiary
         ExecutionRoute.FAST_PATH -> MaterialTheme.colorScheme.primary
         ExecutionRoute.SYSTEM -> MaterialTheme.colorScheme.onSurfaceVariant
     }
@@ -448,7 +448,7 @@ private fun ModelsTab(
     onDeleteModel: (ModelSpec) -> Unit,
     onActivateModel: (ModelSpec) -> Unit,
 ) {
-    val primaryVlmIds = remember { setOf(ModelCatalog.ID_GEMMA4_E2B_G6) }
+    val primaryVlmIds = remember { setOf(ModelCatalog.defaultVision.id) }
     val primarySttIds = remember { setOf(ModelCatalog.ID_PARAKEET_V3) }
     val vlmModels = remember { ModelCatalog.visibleVlmModels.filter { it.id in primaryVlmIds } }
     val sttModels = remember { ModelCatalog.visibleSttModels.filter { it.id in primarySttIds } }
@@ -525,7 +525,7 @@ private fun ModelsTab(
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
                             Text(
-                                text = "Optional alternates",
+                                text = "Smaller and larger downloads",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -720,7 +720,7 @@ private fun SettingsTab(
                 count = 2,
                 icon = Icons.Rounded.Contrast,
                 title = "Pure black",
-                subtitle = "AMOLED dark background",
+                subtitle = "Use a black background in dark mode",
                 checked = uiState.pureBlack,
                 onCheckedChange = onTogglePureBlack,
             )
@@ -733,7 +733,7 @@ private fun SettingsTab(
                 count = 1,
                 icon = Icons.Rounded.Layers,
                 title = "Floating pill",
-                subtitle = "Status pill over any app",
+                subtitle = "Show the mic over other apps",
                 checked = uiState.overlayVisible,
                 onCheckedChange = onToggleOverlay,
             )
@@ -749,7 +749,7 @@ private fun SettingsTab(
                     Icon(Icons.Rounded.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(22.dp))
                     Spacer(Modifier.width(14.dp))
                     Text(
-                        "Payments and banking apps are always blocked. Send, post, delete, and call pause 2.5s so \"stop\" cancels first.",
+                        "Skydive blocks payment controls it recognizes. Before sending, deleting or calling, it waits 2.5 seconds. Speak or tap Stop to cancel.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

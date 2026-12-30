@@ -2,16 +2,18 @@ package com.skydive.pixel.ai
 
 import android.content.Context
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
-import kotlinx.coroutines.withContext
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -23,6 +25,7 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
@@ -39,38 +42,42 @@ data class DownloadProgress(
 
 class ModelDownloadManager(private val context: Context) {
 
-    private val client = OkHttpClient.Builder()
-        .connectTimeout(30, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
-        .followRedirects(true)
-        .followSslRedirects(true)
-        .build()
+    private val client by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(30, TimeUnit.SECONDS)
+            .readTimeout(120, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(false)
+            .build()
+    }
 
     private val _activeDownloads = MutableStateFlow<Map<String, DownloadProgress>>(emptyMap())
     val activeDownloads: StateFlow<Map<String, DownloadProgress>> = _activeDownloads.asStateFlow()
 
     private val runningJobs = ConcurrentHashMap<String, Job>()
     private val activeCalls = ConcurrentHashMap<String, Call>()
-    private val cancelledIds = ConcurrentHashMap.newKeySet<String>()
 
-    fun isDownloading(modelId: String): Boolean = runningJobs[modelId]?.isActive == true
-
-    fun registerJob(modelId: String, job: Job) {
-        runningJobs[modelId] = job
+    fun start(scope: CoroutineScope, spec: ModelSpec, onInstalled: () -> Unit) {
+        val job = scope.launch(Dispatchers.IO, start = CoroutineStart.LAZY) {
+            if (download(spec)) onInstalled()
+        }
+        if (runningJobs.putIfAbsent(spec.id, job) != null) {
+            job.cancel()
+            return
+        }
+        job.invokeOnCompletion { runningJobs.remove(spec.id, job) }
+        job.start()
     }
 
     fun cancel(modelId: String) {
-        cancelledIds.add(modelId)
-        activeCalls.remove(modelId)?.cancel()
-        runningJobs.remove(modelId)?.cancel()
+        runningJobs[modelId]?.cancel()
+        activeCalls[modelId]?.cancel()
         _activeDownloads.update { it - modelId }
-        val spec = ModelCatalog.find(modelId) ?: return
-        val partFile = File(ModelCatalog.modelsDir(context), "${spec.filename}.part")
-        if (partFile.exists()) partFile.delete()
     }
 
-    fun delete(spec: ModelSpec): Boolean {
+    suspend fun delete(spec: ModelSpec): Boolean {
         cancel(spec.id)
+        runningJobs[spec.id]?.join()
         val target = ModelCatalog.targetPath(context, spec)
         val ok = if (target.isDirectory) target.deleteRecursively() else target.delete()
         val archive = File(ModelCatalog.modelsDir(context), spec.filename)
@@ -78,17 +85,13 @@ class ModelDownloadManager(private val context: Context) {
         return ok
     }
 
-    suspend fun download(spec: ModelSpec): Result<File> = withContext(Dispatchers.IO) {
+    private suspend fun download(spec: ModelSpec): Boolean {
         val baseDir = ModelCatalog.modelsDir(context)
-        val archiveFile = File(baseDir, spec.filename)
+        val target = ModelCatalog.targetPath(context, spec)
         val partFile = File(baseDir, "${spec.filename}.part")
-
-        cancelledIds.remove(spec.id)
-        _activeDownloads.update {
-            it + (spec.id to DownloadProgress(spec.id, 0L, spec.sizeMb * 1024L * 1024L))
-        }
-
-        var activeCall: Call? = null
+        val staging = File(baseDir, "${spec.filename}.extracting")
+        val digest = MessageDigest.getInstance("SHA-256")
+        _activeDownloads.update { it + (spec.id to DownloadProgress(spec.id, 0L, spec.sizeBytes)) }
         try {
             val request = Request.Builder()
                 .url(spec.downloadUrl)
@@ -96,14 +99,14 @@ class ModelDownloadManager(private val context: Context) {
                 .build()
 
             val call = client.newCall(request)
-            activeCall = call
             activeCalls[spec.id] = call
+            currentCoroutineContext().ensureActive()
             call.execute().use { response ->
                 if (!response.isSuccessful) {
                     throw IllegalStateException("HTTP ${response.code} downloading ${spec.filename}")
                 }
                 val body = response.body ?: throw IllegalStateException("Empty response body")
-                val total = body.contentLength().takeIf { it > 0L } ?: (spec.sizeMb * 1024L * 1024L)
+                val total = spec.sizeBytes
                 var downloaded = 0L
                 var lastEmit = 0L
 
@@ -114,9 +117,11 @@ class ModelDownloadManager(private val context: Context) {
                             currentCoroutineContext().ensureActive()
                             val read = input.read(buffer)
                             if (read <= 0) break
-                            output.write(buffer, 0, read)
                             downloaded += read
-                            val now = System.currentTimeMillis()
+                            check(downloaded <= total) { "Unexpected model size" }
+                            digest.update(buffer, 0, read)
+                            output.write(buffer, 0, read)
+                            val now = System.nanoTime() / 1_000_000L
                             if (now - lastEmit >= 180L || downloaded >= total) {
                                 lastEmit = now
                                 _activeDownloads.update {
@@ -127,48 +132,31 @@ class ModelDownloadManager(private val context: Context) {
                     }
                 }
             }
-            activeCalls.remove(spec.id)
+            currentCoroutineContext().ensureActive()
+            check(partFile.length() == spec.sizeBytes &&
+                digest.digest().joinToString("") { "%02x".format(it) } == spec.sha256
+            ) { "Model verification failed" }
 
-            if (archiveFile.exists()) archiveFile.delete()
-            if (!partFile.renameTo(archiveFile)) {
-                partFile.copyTo(archiveFile, overwrite = true)
-                partFile.delete()
+            val prepared = if (spec.kind == ModelKind.STT_SHERPA_ARCHIVE) {
+                _activeDownloads.update { it + (spec.id to DownloadProgress(spec.id, extracting = true)) }
+                staging.deleteRecursively()
+                check(staging.mkdirs())
+                extractTarBz2(partFile, staging)
+                File(staging, spec.extractedDirName)
+            } else partFile
+            check(ModelCatalog.isComplete(prepared, spec))
+            currentCoroutineContext().ensureActive()
+            // Never make a partial download or a half-extracted model visible to a reader.
+            if (!ModelCatalog.isComplete(target, spec)) {
+                if (target.isDirectory) check(target.deleteRecursively())
+                check(prepared.renameTo(target)) { "Could not install model" }
             }
-
-            val finalTarget = if (spec.kind == ModelKind.STT_SHERPA_ARCHIVE) {
-                _activeDownloads.update {
-                    it + (spec.id to DownloadProgress(spec.id, extracting = true))
-                }
-                extractTarBz2(archiveFile, baseDir)
-                archiveFile.delete()
-                ModelCatalog.targetPath(context, spec)
-            } else {
-                archiveFile
-            }
-
             _activeDownloads.update { it - spec.id }
-            cancelledIds.remove(spec.id)
-            activeCalls.remove(spec.id)
-            runningJobs.remove(spec.id)
-            Result.success(finalTarget)
+            return true
         } catch (ce: CancellationException) {
-            if (partFile.exists()) partFile.delete()
-            _activeDownloads.update { it - spec.id }
-            cancelledIds.remove(spec.id)
-            activeCalls.remove(spec.id)
-            runningJobs.remove(spec.id)
             throw ce
         } catch (e: Exception) {
-            if (partFile.exists()) partFile.delete()
-            val wasCancelled = cancelledIds.remove(spec.id) ||
-                !currentCoroutineContext().isActive ||
-                activeCall?.isCanceled() == true
-            activeCalls.remove(spec.id)
-            runningJobs.remove(spec.id)
-            if (wasCancelled) {
-                _activeDownloads.update { it - spec.id }
-                return@withContext Result.failure(CancellationException("Cancelled"))
-            }
+            currentCoroutineContext().ensureActive()
             val friendlyError = when (e) {
                 is UnknownHostException -> "No internet connection"
                 is SocketTimeoutException -> "Connection timed out"
@@ -177,7 +165,12 @@ class ModelDownloadManager(private val context: Context) {
             _activeDownloads.update {
                 it + (spec.id to DownloadProgress(spec.id, error = friendlyError))
             }
-            Result.failure(e)
+            return false
+        } finally {
+            activeCalls.remove(spec.id)
+            partFile.delete()
+            if (staging.exists()) staging.deleteRecursively()
+            if (!currentCoroutineContext().isActive) _activeDownloads.update { it - spec.id }
         }
     }
 
@@ -190,6 +183,7 @@ class ModelDownloadManager(private val context: Context) {
                     while (true) {
                         currentCoroutineContext().ensureActive()
                         val entry = tarIn.nextEntry ?: break
+                        check(!entry.isLink && !entry.isSymbolicLink && (entry.isFile || entry.isDirectory))
                         val outFile = File(destDir, entry.name)
                         // Guard against zip-slip path traversal
                         if (!outFile.canonicalPath.startsWith(canonicalDest)) {

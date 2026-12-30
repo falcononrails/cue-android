@@ -157,6 +157,7 @@ class ScreenActionOverlay(
     }
 
     private class ActionCanvasView(context: Context) : View(context) {
+        private val scratchBounds = RectF()
         private var effect: Effect? = null
         var progress: Float = 0f
         private var lastX: Float = -1f
@@ -279,14 +280,15 @@ class ScreenActionOverlay(
                         }
                         val pad = dp(10f)
                         val minRadius = dp(38f)
-                        val oval = if (e.bounds != null) {
+                        val oval = scratchBounds
+                        if (e.bounds != null) {
                             val halfW = (e.bounds.width() * 0.5f + pad).coerceAtLeast(minRadius)
                             val halfH = (e.bounds.height() * 0.5f + pad).coerceAtLeast(minRadius)
                             val cx = e.bounds.centerX()
                             val cy = e.bounds.centerY()
-                            RectF(cx - halfW, cy - halfH, cx + halfW, cy + halfH)
+                            oval.set(cx - halfW, cy - halfH, cx + halfW, cy + halfH)
                         } else {
-                            RectF(e.x - minRadius, e.y - minRadius, e.x + minRadius, e.y + minRadius)
+                            oval.set(e.x - minRadius, e.y - minRadius, e.x + minRadius, e.y + minRadius)
                         }
                         val sweepAngle = 360f * sweepFraction
                         circleHaloPaint.color = withAlpha(accentColor, (alphaScale * 76).toInt())
@@ -310,12 +312,9 @@ class ScreenActionOverlay(
 
                 is Effect.Blocked -> {
                     val r = dp(14f)
-                    val targetBox = e.bounds ?: RectF(
-                        e.x - dp(38f),
-                        e.y - dp(38f),
-                        e.x + dp(38f),
-                        e.y + dp(38f),
-                    )
+                    val targetBox = e.bounds ?: scratchBounds.apply {
+                        set(e.x - dp(38f), e.y - dp(38f), e.x + dp(38f), e.y + dp(38f))
+                    }
                     fillPaint.color = withAlpha(blockedColor, (fade * 70).toInt())
                     boxStrokePaint.color = withAlpha(blockedColor, (fade * 245).toInt())
                     canvas.drawRoundRect(targetBox, r, r, fillPaint)

@@ -279,7 +279,7 @@ class FloatingOverlayController(
 
             val showStop = state.listeningSessionActive ||
                 state.status == AgentStatus.COUNTDOWN ||
-                state.status == AgentStatus.THINKING_NPU ||
+                state.status == AgentStatus.THINKING ||
                 state.status == AgentStatus.FAST_PATH
 
             val (dotColor, title, subtitle) = when (state.status) {
@@ -295,12 +295,12 @@ class FloatingOverlayController(
                 }
                 AgentStatus.TRANSCRIBING -> Triple(accent, "Hearing…", "")
                 AgentStatus.FAST_PATH -> Triple(accent, state.transcript.ifBlank { "Acting" }, "instant")
-                AgentStatus.THINKING_NPU -> Triple(accent, "Thinking…", state.transcript)
+                AgentStatus.THINKING -> Triple(accent, "Thinking…", state.transcript)
                 AgentStatus.COUNTDOWN -> {
                     val secs = String.format(Locale.US, "%.1fs", state.countdownRemainingMs / 1000f)
                     Triple(amber, "Confirm in $secs", state.pendingSendLabel)
                 }
-                AgentStatus.BLOCKED -> Triple(liveRed, "Payment blocked", state.statusMessage)
+                AgentStatus.BLOCKED -> Triple(liveRed, "Action blocked", state.statusMessage)
                 AgentStatus.ERROR -> Triple(liveRed, "Notice", state.lastError.ifBlank { state.statusMessage })
                 AgentStatus.IDLE -> {
                     if (state.lastActionTitle.isNotBlank()) {

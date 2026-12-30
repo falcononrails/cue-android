@@ -1,71 +1,68 @@
 param(
     [switch]$SkipVlm,
-    [switch]$UseMoonshine
+    [switch]$UseMoonshine,
+    [switch]$Portable
 )
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 $cache = Join-Path $root 'models'
+$manifest = Get-Content -Raw (Join-Path $root 'app\src\main\resources\skydive-models.json') | ConvertFrom-Json
+$adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
+if (-not (Test-Path $adb)) { $adb = (Get-Command adb -ErrorAction Stop).Source }
+$devices = & $adb devices
+if (@($devices -match '\tdevice$').Count -ne 1) { throw "Connect one Pixel and accept the USB debugging prompt." }
+if (-not (& $adb shell pm path com.skydive.pixel)) { throw "Install Skydive first." }
+
+$chip = (& $adb shell getprop ro.soc.model | Out-String).Trim() -replace '^Google\s+', ''
+$remote = '/sdcard/Android/data/com.skydive.pixel/files/models'
+& $adb shell "mkdir -p $remote"
+if ($LASTEXITCODE) { throw "Could not access the models folder" }
 New-Item -ItemType Directory -Force -Path $cache | Out-Null
 
-$adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
-if (-not (Test-Path $adb)) {
-    $cmd = Get-Command adb -ErrorAction SilentlyContinue
-    if ($cmd) { $adb = $cmd.Source } else { throw "adb not found." }
-}
-
-$devices = & $adb devices
-if ($devices -notmatch '\tdevice') {
-    throw "No authorized Android device connected. Replug Pixel 11 Pro and enable USB debugging."
-}
-
-$remoteDir = '/sdcard/Android/data/com.skydive.pixel/files/models'
-& $adb shell "mkdir -p $remoteDir"
-
-function Ensure-Download($url, $outFile) {
-    if ((Test-Path $outFile) -and ((Get-Item $outFile).Length -gt 100KB)) {
-        Write-Host "Using cached: $outFile"
+function Install-SkydiveModel($model) {
+    $file = Join-Path $cache $model.filename
+    $target = $model.filename -replace '\.tar\.bz2$', ''
+    $archive = $model.kind -eq 'STT_SHERPA_ARCHIVE'
+    if ($archive) {
+        & $adb shell "test -s $remote/$target/tokens.txt"
+    } else {
+        & $adb shell "test `$(stat -c %s $remote/$target 2>/dev/null || echo 0) = $($model.sizeBytes)"
+    }
+    if ($LASTEXITCODE -eq 0) {
+        Write-Host "Already installed: $($model.title)"
         return
     }
-    Write-Host "Downloading $url ..."
-    curl.exe -fL --retry 3 -o "$outFile.part" $url
-    if ($LASTEXITCODE -ne 0) { throw "Failed downloading $url" }
-    Move-Item -Force "$outFile.part" $outFile
+
+    if (-not (Test-Path -LiteralPath $file) -or (Get-FileHash -LiteralPath $file).Hash -ne $model.sha256) {
+        Write-Host "Downloading $($model.title) ($($model.subtitle))"
+        curl.exe -fsSL --retry 3 -o "$file.part" $model.downloadUrl
+        if ($LASTEXITCODE -or (Get-FileHash -LiteralPath "$file.part").Hash -ne $model.sha256) {
+            throw "Could not verify $target"
+        }
+        Move-Item -LiteralPath "$file.part" -Destination $file -Force
+    }
+    $source = $file
+    if ($archive) {
+        tar -xjf $file -C $cache
+        if ($LASTEXITCODE) { throw "Could not extract $target" }
+        $source = Join-Path $cache $target
+    }
+    Write-Host "Copying $target"
+    $stage = "$remote/$target.$([guid]::NewGuid().ToString('N')).part"
+    & $adb push $source $stage
+    if ($LASTEXITCODE) { throw "Could not copy $target" }
+    & $adb shell "mv -T $stage $remote/$target"
+    if ($LASTEXITCODE) { throw "Could not install $target. Check the existing model folder." }
 }
 
-# 1. Silero VAD v5
-$vad = Join-Path $cache 'silero_vad_v5.onnx'
-Ensure-Download 'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad_v5.onnx' $vad
-Write-Host "Pushing Silero VAD v5..."
-& $adb push $vad "$remoteDir/silero_vad_v5.onnx"
-
-# 2. Local STT (Parakeet TDT 0.6B v3 int8 or Moonshine Tiny EN int8)
-if ($UseMoonshine) {
-    $sttName = 'sherpa-onnx-moonshine-tiny-en-int8'
-    $sttUrl = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-moonshine-tiny-en-int8.tar.bz2'
-} else {
-    $sttName = 'sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8'
-    $sttUrl = 'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8.tar.bz2'
-}
-
-$sttDir = Join-Path $cache $sttName
-$sttArc = Join-Path $cache "$sttName.tar.bz2"
-if (-not (Test-Path (Join-Path $sttDir 'tokens.txt'))) {
-    Ensure-Download $sttUrl $sttArc
-    Write-Host "Extracting $sttName ..."
-    tar -xjf $sttArc -C $cache
-    if ($LASTEXITCODE -ne 0) { throw "Failed extracting $sttArc (install 7-Zip or use Windows tar with bzip2)" }
-}
-Write-Host "Pushing $sttName..."
-& $adb push $sttDir "$remoteDir/"
-
-# 3. Gemma 4 E2B IT (Google Tensor G6 NPU)
+Install-SkydiveModel ($manifest | Where-Object kind -eq 'VAD_ONNX')
+$speechId = if ($UseMoonshine) { 'moonshine-tiny-en-int8' } else { 'parakeet-tdt-v3-int8' }
+Install-SkydiveModel ($manifest | Where-Object id -eq $speechId)
 if (-not $SkipVlm) {
-    $vlmName = 'gemma-4-E2B-it_Google_Tensor_G6.litertlm'
-    $vlmPath = Join-Path $cache $vlmName
-    Ensure-Download "https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/resolve/main/$vlmName" $vlmPath
-    Write-Host "Pushing Gemma 4 E2B Tensor G6 NPU model (3.29 GB)..."
-    & $adb push $vlmPath "$remoteDir/$vlmName"
+    $vision = $manifest | Where-Object {
+        $_.kind -eq 'VLM_LITERT' -and (-not $_.tensor -or (-not $Portable -and $_.tensor -eq $chip))
+    } | Select-Object -First 1
+    Write-Host "Vision model: $($vision.filename)"
+    Install-SkydiveModel $vision
 }
-
-Write-Host "All models pushed to $remoteDir!"

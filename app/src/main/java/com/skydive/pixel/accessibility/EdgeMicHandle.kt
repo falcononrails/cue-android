@@ -6,7 +6,6 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PixelFormat
-import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
@@ -183,7 +182,6 @@ class EdgeMicHandle(
 
     private class MicGlyphView(context: Context, initialColor: Int) : View(context) {
         private var live = false
-        private var glyphColor = initialColor
 
         private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.FILL
@@ -197,7 +195,6 @@ class EdgeMicHandle(
 
         fun setMode(live: Boolean, color: Int) {
             this.live = live
-            this.glyphColor = color
             fillPaint.color = color
             strokePaint.color = color
             invalidate()
@@ -213,7 +210,7 @@ class EdgeMicHandle(
                 val left = cx - side * 0.5f
                 val top = h * 0.5f - side * 0.5f
                 canvas.drawRoundRect(
-                    RectF(left, top, left + side, top + side),
+                    left, top, left + side, top + side,
                     w * 0.1f,
                     w * 0.1f,
                     fillPaint,
@@ -227,7 +224,7 @@ class EdgeMicHandle(
             val capTop = h * 0.14f
             val capBottom = h * 0.56f
             canvas.drawRoundRect(
-                RectF(cx - capW * 0.5f, capTop, cx + capW * 0.5f, capBottom),
+                cx - capW * 0.5f, capTop, cx + capW * 0.5f, capBottom,
                 capW * 0.5f,
                 capW * 0.5f,
                 fillPaint,
@@ -236,7 +233,7 @@ class EdgeMicHandle(
             val arcR = w * 0.27f
             val arcCenterY = h * 0.43f
             canvas.drawArc(
-                RectF(cx - arcR, arcCenterY - arcR, cx + arcR, arcCenterY + arcR),
+                cx - arcR, arcCenterY - arcR, cx + arcR, arcCenterY + arcR,
                 0f,
                 180f,
                 false,

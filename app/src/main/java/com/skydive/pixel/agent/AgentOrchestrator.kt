@@ -2,6 +2,7 @@ package com.skydive.pixel.agent
 
 import android.content.Context
 import android.content.Intent
+import android.os.SystemClock
 import android.provider.AlarmClock
 import android.util.Log
 import com.skydive.pixel.accessibility.SetOfMarkAnnotator
@@ -23,19 +24,22 @@ import com.skydive.pixel.core.SafetyGuard
 import com.skydive.pixel.core.SafetyVerdict
 import com.skydive.pixel.core.ThemeMode
 import com.skydive.pixel.core.UiSnapshot
+import com.skydive.pixel.core.awaitQuietWindow
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import java.util.concurrent.atomic.AtomicBoolean
 
 class AgentOrchestrator private constructor(private val context: Context) {
 
@@ -53,20 +57,24 @@ class AgentOrchestrator private constructor(private val context: Context) {
     val installedModelIds: StateFlow<Set<String>> = _installedModelIds.asStateFlow()
 
     private var activeJob: Job? = null
-    private val cancelledFlag = AtomicBoolean(false)
-    private val sessionActive = AtomicBoolean(false)
 
     init {
-        refreshInstalledModels()
+        scope.launch(Dispatchers.IO) {
+            refreshInstalledModels()
+            // Loading launcher labels can take hundreds of milliseconds on the first request.
+            appIndex.getApps()
+        }
         scope.launch {
             _uiState.collect { state ->
                 SkydiveAccessibilityService.getInstance()?.updateOverlayState(state)
             }
         }
-        // Auto-warm Parakeet STT & Gemma 4 Tensor G6 NPU in background for instant first command.
+        // Load speech and vision independently so neither waits for the other.
         scope.launch {
             val sttLabel = speechEngine.ensureLoaded(_uiState.value.activeSttModelId)
             _uiState.update { it.copy(sttBackendLabel = sttLabel) }
+        }
+        scope.launch(Dispatchers.IO) {
             val vlmSpec = ModelCatalog.findAnyInstalledVlm(context, _uiState.value.activeVlmModelId)
             if (vlmSpec != null) {
                 loadVlmSilently(vlmSpec)
@@ -74,7 +82,11 @@ class AgentOrchestrator private constructor(private val context: Context) {
         }
     }
 
-    fun refreshInstalledModels() {
+    fun refreshModelsAsync() {
+        scope.launch(Dispatchers.IO) { refreshInstalledModels() }
+    }
+
+    private fun refreshInstalledModels() {
         val installed = ModelCatalog.all
             .filter { ModelCatalog.isInstalled(context, it) }
             .map { it.id }
@@ -93,25 +105,17 @@ class AgentOrchestrator private constructor(private val context: Context) {
     }
 
     fun downloadModel(spec: ModelSpec) {
-        if (downloadManager.isDownloading(spec.id)) return
-        val job = scope.launch {
-            if (spec.kind == ModelKind.STT_SHERPA_ARCHIVE) {
-                val vadSpec = ModelCatalog.find(ModelCatalog.ID_SILERO_VAD)
-                if (vadSpec != null && !ModelCatalog.isInstalled(context, vadSpec)) {
-                    scope.launch {
-                        downloadManager.download(vadSpec)
-                        refreshInstalledModels()
-                    }
-                }
-            }
-            val result = downloadManager.download(spec)
-            refreshInstalledModels()
-            if (result.isSuccess) {
-                logStep("", ExecutionRoute.SYSTEM, "Downloaded ${spec.title}", 0L)
-                activateModel(spec)
+        if (spec.kind == ModelKind.STT_SHERPA_ARCHIVE) {
+            val vad = ModelCatalog.find(ModelCatalog.ID_SILERO_VAD)
+            if (vad != null && vad.id !in _installedModelIds.value) {
+                downloadManager.start(scope, vad) { refreshInstalledModels() }
             }
         }
-        downloadManager.registerJob(spec.id, job)
+        downloadManager.start(scope, spec) {
+            refreshInstalledModels()
+            logStep("", ExecutionRoute.SYSTEM, "Downloaded ${spec.title}", 0L)
+            activateModel(spec)
+        }
     }
 
     fun cancelDownload(modelId: String) {
@@ -119,13 +123,15 @@ class AgentOrchestrator private constructor(private val context: Context) {
     }
 
     fun deleteModel(spec: ModelSpec) {
-        scope.launch {
+        scope.launch(Dispatchers.IO) {
             if (spec.id == _uiState.value.activeVlmModelId) {
                 visionEngine.unload()
                 _uiState.update { it.copy(activeBackendLabel = "Not loaded", vlmLoading = false) }
             }
+            if (spec.id == _uiState.value.activeSttModelId) speechEngine.release()
             downloadManager.delete(spec)
             refreshInstalledModels()
+            if (spec.id != _uiState.value.activeVlmModelId && spec.id != _uiState.value.activeSttModelId) return@launch
             if (spec.kind == ModelKind.VLM_LITERT) {
                 ModelCatalog.findAnyInstalledVlm(context, "")?.let { activateModel(it) }
             } else if (spec.kind == ModelKind.STT_SHERPA_ARCHIVE) {
@@ -151,7 +157,6 @@ class AgentOrchestrator private constructor(private val context: Context) {
             ModelKind.STT_SHERPA_ARCHIVE -> {
                 _uiState.update { it.copy(activeSttModelId = spec.id) }
                 prefs.edit().putString(KEY_ACTIVE_STT_ID, spec.id).apply()
-                refreshInstalledModels()
                 scope.launch {
                     val label = speechEngine.ensureLoaded(spec.id)
                     _uiState.update { it.copy(sttBackendLabel = label) }
@@ -165,12 +170,14 @@ class AgentOrchestrator private constructor(private val context: Context) {
     private suspend fun loadVlmSilently(spec: ModelSpec) {
         _uiState.update { it.copy(vlmLoading = true, activeVlmModelId = spec.id) }
         val result = visionEngine.ensureLoaded(spec)
+        if (spec.id != _uiState.value.activeVlmModelId) return
         if (result.isSuccess) {
             val backend = result.getOrThrow()
-            _uiState.update { it.copy(vlmLoading = false, activeBackendLabel = backend) }
+            _uiState.update { it.copy(vlmLoading = false, activeBackendLabel = backend, lastError = "") }
             logStep("", ExecutionRoute.SYSTEM, "Ready: ${spec.title} ($backend)", 0L)
         } else {
-            val err = result.exceptionOrNull()?.message ?: "Failed to load model"
+            val err = if (spec.tensor != null) "Couldn't load the NPU model. Try Gemma 4 E2B under Other models."
+                else "Couldn't load this model. Check the download and available memory."
             _uiState.update { it.copy(vlmLoading = false, activeBackendLabel = "Load failed", lastError = err) }
         }
     }
@@ -200,48 +207,24 @@ class AgentOrchestrator private constructor(private val context: Context) {
         prefs.edit().putBoolean(KEY_PURE_BLACK, enabled).apply()
     }
 
+    @Synchronized
     fun toggleVoiceCapture() {
-        if (sessionActive.get() || _uiState.value.status == AgentStatus.LISTENING ||
-            _uiState.value.status == AgentStatus.COUNTDOWN ||
-            _uiState.value.status == AgentStatus.THINKING_NPU ||
-            _uiState.value.status == AgentStatus.FAST_PATH
-        ) {
-            stopNow("Stopped")
+        if (activeJob?.isActive == true) {
+            stopNow()
             return
         }
-        startVoiceCommand()
-    }
-
-    fun startVoiceCommand() {
-        cancelRunningJob()
-        cancelledFlag.set(false)
-        sessionActive.set(true)
-
-        activeJob = scope.launch {
-            _uiState.update {
-                it.copy(
-                    listeningSessionActive = true,
-                    status = AgentStatus.LISTENING,
-                    transcript = "",
-                    activeAnswer = "",
-                    statusMessage = "Listening…",
-                    lastError = "",
-                )
-            }
+        val previous = activeJob
+        val job = scope.launch(start = CoroutineStart.LAZY) {
+            previous?.join()
+            ensureActive()
             try {
-                while (sessionActive.get() && !cancelledFlag.get()) {
-                    _uiState.update {
-                        it.copy(
-                            listeningSessionActive = true,
-                            status = AgentStatus.LISTENING,
-                            statusMessage = "Listening…",
-                        )
-                    }
+                while (isActive) {
+                    _uiState.update { it.copy(status = AgentStatus.LISTENING, statusMessage = "Listening…") }
+                    val started = SystemClock.elapsedRealtime()
                     val stt = speechEngine.listenOnce(
                         preferredSttId = _uiState.value.activeSttModelId,
-                        maxDurationMs = 20_000L,
                         onPartialState = { msg ->
-                            _uiState.update {
+                            if (isActive) _uiState.update {
                                 it.copy(
                                     status = if (msg.startsWith("Transcribing")) AgentStatus.TRANSCRIBING else it.status,
                                     statusMessage = msg,
@@ -249,44 +232,45 @@ class AgentOrchestrator private constructor(private val context: Context) {
                             }
                         },
                     )
+                    ensureActive()
                     _uiState.update { it.copy(sttBackendLabel = stt.engineLabel) }
-                    if (!sessionActive.get() || cancelledFlag.get()) break
-                    if (stt.text.isBlank()) continue
-                    if (FastPathRouter.isStopCommand(stt.text)) {
-                        stopNow("Stopped by voice")
-                        return@launch
+                    if (stt.text.isBlank()) {
+                        // Avoid a tight retry loop if the platform returns an immediate no-match.
+                        if (SystemClock.elapsedRealtime() - started < 250L) delay(250L)
+                        continue
                     }
                     processCommand(stt.text, sttLatencyMs = stt.latencyMs)
-                    if (!sessionActive.get() || cancelledFlag.get()) break
-                    delay(250L)
                 }
             } catch (ce: CancellationException) {
                 throw ce
-            } catch (t: Throwable) {
-                sessionActive.set(false)
+            } catch (e: Exception) {
+                ensureActive()
                 _uiState.update {
                     it.copy(
                         listeningSessionActive = false,
                         status = AgentStatus.ERROR,
-                        lastError = t.message ?: "Voice capture error",
-                        statusMessage = "Mic error",
+                        lastError = e.message ?: "Voice session error",
+                        statusMessage = "Voice session stopped",
+                        countdownRemainingMs = 0L,
+                        pendingSendLabel = "",
                     )
-                }
-            } finally {
-                if (!sessionActive.get()) {
-                    _uiState.update { it.copy(listeningSessionActive = false) }
                 }
             }
         }
+        activeJob = job
+        _uiState.update {
+            it.copy(
+                listeningSessionActive = true, status = AgentStatus.LISTENING, transcript = "",
+                activeAnswer = "", statusMessage = "Listening…", lastError = "",
+            )
+        }
+        job.start()
     }
 
+    @Synchronized
     fun stopNow(reason: String = "Stopped") {
-        sessionActive.set(false)
-        cancelledFlag.set(true)
-        speechEngine.requestStopListening()
-        visionEngine.cancelActiveInference()
         activeJob?.cancel()
-        activeJob = null
+        visionEngine.cancelActiveInference()
         _uiState.update {
             it.copy(
                 listeningSessionActive = false,
@@ -300,7 +284,7 @@ class AgentOrchestrator private constructor(private val context: Context) {
     }
 
     private suspend fun processCommand(transcript: String, sttLatencyMs: Long?) {
-        val startMs = System.currentTimeMillis()
+        val startMs = SystemClock.elapsedRealtime()
         _uiState.update {
             it.copy(
                 transcript = transcript,
@@ -311,20 +295,22 @@ class AgentOrchestrator private constructor(private val context: Context) {
             )
         }
 
-        if (FastPathRouter.isStopCommand(transcript)) {
+        val service = SkydiveAccessibilityService.getInstance()
+        var captured: UiSnapshot? = null
+        val routed = FastPathRouter.route(
+            transcript,
+            readScreen = { (service?.captureUiSnapshot() ?: EMPTY_SCREEN).also { captured = it } },
+            listApps = { appIndex.getApps() },
+        )
+        currentCoroutineContext().ensureActive()
+        if (routed == AgentAction.Stop) {
             stopNow("Stopped by voice")
             return
         }
-
-        val service = SkydiveAccessibilityService.getInstance()
-        val snapshot = service?.captureUiSnapshot() ?: UiSnapshot("", 1080, 2400, emptyList())
-        val apps = appIndex.getApps()
-
-        val routed = FastPathRouter.route(transcript, snapshot, apps)
         if (routed is AgentAction.SystemQuery) {
             val answer = DeviceInfoHelper.resolve(context, routed.kind)
-            val elapsed = System.currentTimeMillis() - startMs
-            Log.i("SkydivePixel", "SystemQuery '${routed.kind}' in ${elapsed}ms -> $answer")
+            val elapsed = SystemClock.elapsedRealtime() - startMs
+            Log.i("SkydivePixel", "SystemQuery '${routed.kind}' in ${elapsed}ms")
             _uiState.update {
                 it.copy(
                     status = AgentStatus.IDLE,
@@ -341,7 +327,7 @@ class AgentOrchestrator private constructor(private val context: Context) {
             when (
                 executeWithSafety(
                     action = routed,
-                    snapshot = snapshot,
+                    snapshot = captured ?: EMPTY_SCREEN,
                     service = service,
                     userCommand = transcript,
                     route = ExecutionRoute.FAST_PATH,
@@ -350,7 +336,7 @@ class AgentOrchestrator private constructor(private val context: Context) {
                 )
             ) {
                 ExecutionOutcome.EXECUTED -> {
-                    val elapsed = System.currentTimeMillis() - startMs
+                    val elapsed = SystemClock.elapsedRealtime() - startMs
                     Log.i("SkydivePixel", "FastPath '${routed.javaClass.simpleName}' in ${elapsed}ms")
                     _uiState.update {
                         it.copy(
@@ -364,7 +350,8 @@ class AgentOrchestrator private constructor(private val context: Context) {
                 }
                 ExecutionOutcome.BLOCKED, ExecutionOutcome.CANCELLED -> return
                 ExecutionOutcome.FAILED -> {
-                    Log.w("SkydivePixel", "FastPath failed for '$transcript' -> escalating")
+                    showActionFailure()
+                    return
                 }
             }
         }
@@ -374,6 +361,7 @@ class AgentOrchestrator private constructor(private val context: Context) {
             service = service,
             sttLatencyMs = sttLatencyMs,
             overallStartMs = startMs,
+            initialScreen = captured,
         )
     }
 
@@ -382,6 +370,7 @@ class AgentOrchestrator private constructor(private val context: Context) {
         service: SkydiveAccessibilityService?,
         sttLatencyMs: Long?,
         overallStartMs: Long,
+        initialScreen: UiSnapshot?,
     ) {
         if (service == null) {
             val msg = "Enable Skydive Accessibility service."
@@ -391,14 +380,15 @@ class AgentOrchestrator private constructor(private val context: Context) {
 
         val vlmSpec = ModelCatalog.findAnyInstalledVlm(context, _uiState.value.activeVlmModelId)
         if (vlmSpec == null) {
-            val msg = "Download Gemma 4 E2B in Models."
+            val msg = "Download a vision model in Models to read the screen."
             _uiState.update { it.copy(status = AgentStatus.ERROR, lastError = msg, statusMessage = msg) }
-            logStep(goal, ExecutionRoute.VISION_NPU, "VLM missing", System.currentTimeMillis() - overallStartMs, sttLatencyMs, msg)
+            logStep(goal, ExecutionRoute.VISION, "VLM missing", SystemClock.elapsedRealtime() - overallStartMs, sttLatencyMs, msg)
             return
         }
 
         val visualQa = FastPathRouter.isVisualQuestionCommand(goal)
-        val multiStep = !visualQa && FastPathRouter.isMultiStepGoal(goal)
+        val highlightOnly = FastPathRouter.isHighlightCommand(goal)
+        val multiStep = !visualQa && !highlightOnly && FastPathRouter.isMultiStepGoal(goal)
         val stepHistory = mutableListOf<String>()
         val maxSteps = when {
             visualQa -> 1
@@ -408,17 +398,21 @@ class AgentOrchestrator private constructor(private val context: Context) {
         var lastActionDesc: String? = null
 
         for (stepIdx in 1..maxSteps) {
-            if (cancelledFlag.get()) return
+            currentCoroutineContext().ensureActive()
 
             _uiState.update {
                 it.copy(
-                    status = AgentStatus.THINKING_NPU,
+                    status = AgentStatus.THINKING,
                     statusMessage = "Thinking…",
                 )
             }
 
-            val stepStart = System.currentTimeMillis()
-            val snapshot = service.captureUiSnapshot()
+            val stepStart = SystemClock.elapsedRealtime()
+            val snapshot = when {
+                visualQa -> EMPTY_SCREEN
+                stepIdx == 1 && initialScreen != null -> initialScreen
+                else -> service.captureUiSnapshot()
+            }
             val bitmap = service.captureScreenshotBitmap()
             if (bitmap == null) {
                 val msg = "Screen capture blocked on this screen."
@@ -439,23 +433,27 @@ class AgentOrchestrator private constructor(private val context: Context) {
                 screenshotJpeg = jpegBytes,
                 uiTreeSummary = uiSummary,
                 stepHistory = stepHistory,
-                visualTokenBudget = if (visualQa) 280 else 140,
                 isVisualQa = visualQa,
             )
 
-            if (cancelledFlag.get()) return
+            currentCoroutineContext().ensureActive()
 
             if (result.isFailure) {
                 val err = result.exceptionOrNull()?.message ?: "Vision inference failed"
-                _uiState.update { it.copy(status = AgentStatus.ERROR, lastError = err, statusMessage = "NPU error") }
-                logStep(goal, ExecutionRoute.VISION_NPU, "Inference error", System.currentTimeMillis() - stepStart, sttLatencyMs, err)
+                _uiState.update { it.copy(status = AgentStatus.ERROR, lastError = err, statusMessage = "Could not read the screen") }
+                logStep(goal, ExecutionRoute.VISION, "Inference error", SystemClock.elapsedRealtime() - stepStart, sttLatencyMs, err)
                 return
             }
 
             val visionRes = result.getOrThrow()
             _uiState.update { it.copy(activeBackendLabel = visionRes.backendLabel) }
 
-            val action = ActionParser.parse(visionRes.rawText)
+            val parsed = ActionParser.forGoal(visionRes.rawText, visualQa, highlightOnly)
+            val action = when (parsed) {
+                is AgentAction.TapNode -> parsed.copy(label = snapshot.findNodeById(parsed.nodeId)?.displayLabel().orEmpty())
+                is AgentAction.HighlightNode -> parsed.copy(label = snapshot.findNodeById(parsed.nodeId)?.displayLabel().orEmpty())
+                else -> parsed
+            }
             when (action) {
                 is AgentAction.Answer -> {
                     _uiState.update {
@@ -463,13 +461,13 @@ class AgentOrchestrator private constructor(private val context: Context) {
                             status = AgentStatus.IDLE,
                             activeAnswer = action.text,
                             lastActionTitle = action.text.take(44),
-                            lastActionMeta = "NPU · ${visionRes.latencyMs} ms",
+                            lastActionMeta = "${visionRes.backendLabel} · ${visionRes.latencyMs} ms",
                             statusMessage = action.text,
                         )
                     }
                     logStep(
                         transcript = goal,
-                        route = ExecutionRoute.VISION_NPU,
+                        route = ExecutionRoute.VISION,
                         summary = action.text.take(80),
                         latencyMs = visionRes.latencyMs,
                         sttLatencyMs = if (stepIdx == 1) sttLatencyMs else null,
@@ -484,10 +482,10 @@ class AgentOrchestrator private constructor(private val context: Context) {
                             status = AgentStatus.IDLE,
                             activeAnswer = action.summary,
                             lastActionTitle = action.summary.take(44),
-                            lastActionMeta = "NPU · ${visionRes.latencyMs} ms",
+                            lastActionMeta = "${visionRes.backendLabel} · ${visionRes.latencyMs} ms",
                         )
                     }
-                    logStep(goal, ExecutionRoute.VISION_NPU, action.summary, visionRes.latencyMs, if (stepIdx == 1) sttLatencyMs else null, visionRes.backendLabel)
+                    logStep(goal, ExecutionRoute.VISION, action.summary, visionRes.latencyMs, if (stepIdx == 1) sttLatencyMs else null, visionRes.backendLabel)
                     return
                 }
 
@@ -508,7 +506,7 @@ class AgentOrchestrator private constructor(private val context: Context) {
                         snapshot = snapshot,
                         service = service,
                         userCommand = goal,
-                        route = ExecutionRoute.VISION_NPU,
+                        route = ExecutionRoute.VISION,
                         startMs = stepStart,
                         sttLatencyMs = if (stepIdx == 1) sttLatencyMs else null,
                     )
@@ -520,23 +518,28 @@ class AgentOrchestrator private constructor(private val context: Context) {
                             it.copy(
                                 status = AgentStatus.IDLE,
                                 lastActionTitle = desc,
-                                lastActionMeta = "NPU · ${visionRes.latencyMs} ms",
+                                lastActionMeta = "${visionRes.backendLabel} · ${visionRes.latencyMs} ms",
                             )
                         }
                         return
                     }
-                    if (outcome == ExecutionOutcome.FAILED && action is AgentAction.LaunchApp) {
-                        val msg = "App not found: ${action.appName}"
-                        _uiState.update { it.copy(status = AgentStatus.ERROR, lastError = msg, statusMessage = msg) }
+                    if (outcome == ExecutionOutcome.FAILED) {
+                        showActionFailure()
                         return
                     }
                     stepHistory.add(desc)
-                    delay(300L)
+                    if (stepIdx < maxSteps) delay(300L)
                 }
             }
         }
 
-        _uiState.update { it.copy(status = AgentStatus.IDLE, statusMessage = "Done") }
+        val message = "I reached the step limit. Check the screen before continuing."
+        _uiState.update { it.copy(status = AgentStatus.IDLE, statusMessage = message, activeAnswer = message) }
+    }
+
+    private fun showActionFailure() {
+        val message = "Couldn't perform that action. Check the screen and try again."
+        _uiState.update { it.copy(status = AgentStatus.ERROR, lastError = message, activeAnswer = message) }
     }
 
     private enum class ExecutionOutcome {
@@ -555,25 +558,27 @@ class AgentOrchestrator private constructor(private val context: Context) {
         startMs: Long,
         sttLatencyMs: Long?,
     ): ExecutionOutcome {
-        if (action is AgentAction.Stop) {
-            stopNow("Stopped")
-            return ExecutionOutcome.CANCELLED
-        }
+        currentCoroutineContext().ensureActive()
+        // Resolve model-provided app names before checking the actual label and package.
+        val resolved = if (action is AgentAction.LaunchApp && action.packageName.isBlank()) {
+            val app = FastPathRouter.resolveApp(action.appName, appIndex.getApps()) ?: return ExecutionOutcome.FAILED
+            AgentAction.LaunchApp(app.label, app.packageName)
+        } else action
 
-        val safety = SafetyGuard.evaluate(action, snapshot, userCommand)
+        val safety = SafetyGuard.evaluate(resolved, snapshot, userCommand)
         if (safety.verdict == SafetyVerdict.BLOCK_PAYMENT) {
             when (action) {
                 is AgentAction.TapNode -> service?.showBlockedFeedback(action.nodeId, null, null, snapshot)
                 is AgentAction.TapCoordinate -> service?.showBlockedFeedback(null, action.normX, action.normY, snapshot)
                 else -> service?.showBlockedFeedback(null, null, null, snapshot)
             }
-            val latency = System.currentTimeMillis() - startMs
+            val latency = SystemClock.elapsedRealtime() - startMs
             _uiState.update {
                 it.copy(
                     status = AgentStatus.BLOCKED,
                     statusMessage = safety.reason,
                     activeAnswer = safety.reason,
-                    lastActionTitle = "Payment blocked",
+                    lastActionTitle = "Action blocked",
                     lastActionMeta = safety.targetLabel,
                 )
             }
@@ -584,21 +589,19 @@ class AgentOrchestrator private constructor(private val context: Context) {
         if (safety.verdict == SafetyVerdict.CONFIRM_BEFORE_ACTION) {
             val allowed = runInterruptibleCountdown(safety.targetLabel, SEND_COUNTDOWN_MS)
             if (!allowed) {
-                logStep(userCommand, ExecutionRoute.SAFETY, "Cancelled: ${safety.targetLabel}", System.currentTimeMillis() - startMs, sttLatencyMs)
+                logStep(userCommand, ExecutionRoute.SAFETY, "Cancelled: ${safety.targetLabel}", SystemClock.elapsedRealtime() - startMs, sttLatencyMs)
                 return ExecutionOutcome.CANCELLED
             }
         }
 
-        val ok = when (action) {
-            is AgentAction.LaunchApp -> {
-                val pkg = action.packageName.ifBlank { appIndex.findBestPackageByName(action.appName).orEmpty() }
-                if (pkg.isNotBlank()) appIndex.launch(pkg, service ?: context) else false
-            }
+        currentCoroutineContext().ensureActive()
+        val ok = when (val action = resolved) {
+            is AgentAction.LaunchApp -> appIndex.launch(action.packageName, service ?: context)
 
             is AgentAction.Navigate -> service?.executeGlobalNavigation(action.target) == true
             is AgentAction.Scroll -> service?.executeScroll(action.direction) == true
             is AgentAction.TapNode -> service?.executeTapNode(action.nodeId, snapshot) == true
-            is AgentAction.TapCoordinate -> service?.executeTapNormalized(action.normX, action.normY) == true
+            is AgentAction.TapCoordinate -> service?.executeTapNormalized(action.normX, action.normY, snapshot) == true
             is AgentAction.HighlightNode -> service?.showHighlightNode(action.nodeId, snapshot) == true
             is AgentAction.HighlightCoordinate -> service?.showHighlightNormalized(action.normX, action.normY) == true
             is AgentAction.SetAlarm -> launchAlarmIntent(action, service)
@@ -607,12 +610,13 @@ class AgentOrchestrator private constructor(private val context: Context) {
             else -> false
         }
 
-        val latency = System.currentTimeMillis() - startMs
+        currentCoroutineContext().ensureActive()
+        val latency = SystemClock.elapsedRealtime() - startMs
         if (ok) {
             logStep(
                 userCommand,
                 route,
-                describeAction(action),
+                describeAction(resolved),
                 latency,
                 sttLatencyMs,
                 if (route == ExecutionRoute.FAST_PATH) "instant" else _uiState.value.activeBackendLabel,
@@ -622,53 +626,32 @@ class AgentOrchestrator private constructor(private val context: Context) {
     }
 
     private suspend fun runInterruptibleCountdown(targetLabel: String, totalMs: Long): Boolean {
-        val aborted = AtomicBoolean(false)
-        _uiState.update {
-            it.copy(
-                status = AgentStatus.COUNTDOWN,
-                pendingSendLabel = targetLabel,
-                countdownTotalMs = totalMs,
-                countdownRemainingMs = totalMs,
-                statusMessage = "Say stop to cancel",
-            )
-        }
-
-        val stopListener = scope.async {
-            try {
-                val heard = speechEngine.listenOnce(
+        val quiet = awaitQuietWindow(
+            durationMs = totalMs,
+            listen = { ready, speech ->
+                speechEngine.listenOnce(
                     preferredSttId = _uiState.value.activeSttModelId,
-                    maxDurationMs = totalMs,
+                    maxDurationMs = totalMs + 2_000L,
+                    onReady = ready,
+                    onSpeech = speech,
                 )
-                if (FastPathRouter.isStopCommand(heard.text)) {
-                    aborted.set(true)
+            },
+            onTick = { remaining ->
+                _uiState.update {
+                    it.copy(
+                        status = AgentStatus.COUNTDOWN,
+                        pendingSendLabel = targetLabel,
+                        countdownTotalMs = totalMs,
+                        countdownRemainingMs = remaining,
+                        statusMessage = "Speak or tap stop to cancel",
+                    )
                 }
-            } catch (_: Exception) {
-            }
-        }
-
-        var remaining = totalMs
-        val tick = 100L
-        while (remaining > 0L && !aborted.get() && !cancelledFlag.get()) {
-            _uiState.update { it.copy(countdownRemainingMs = remaining) }
-            delay(tick)
-            remaining -= tick
-        }
-
-        speechEngine.requestStopListening()
-        stopListener.cancel()
-
-        if (aborted.get() || cancelledFlag.get()) {
-            _uiState.update {
-                it.copy(
-                    status = AgentStatus.IDLE,
-                    countdownRemainingMs = 0L,
-                    pendingSendLabel = "",
-                    statusMessage = "Cancelled",
-                )
-            }
+            },
+        )
+        if (!quiet) {
+            stopNow("Cancelled")
             return false
         }
-
         _uiState.update { it.copy(countdownRemainingMs = 0L, pendingSendLabel = "") }
         return true
     }
@@ -686,7 +669,7 @@ class AgentOrchestrator private constructor(private val context: Context) {
             host.startActivity(intent)
             true
         } catch (t: Throwable) {
-            Log.w("SkydivePixel", "ACTION_SET_ALARM failed: ${t.message}")
+            Log.w("SkydivePixel", "Alarm intent unavailable")
             val clockPkg = appIndex.findBestPackageByName("clock")
             if (!clockPkg.isNullOrBlank()) appIndex.launch(clockPkg, host) else false
         }
@@ -704,7 +687,7 @@ class AgentOrchestrator private constructor(private val context: Context) {
             host.startActivity(intent)
             true
         } catch (t: Throwable) {
-            Log.w("SkydivePixel", "ACTION_SET_TIMER failed: ${t.message}")
+            Log.w("SkydivePixel", "Timer intent unavailable")
             val clockPkg = appIndex.findBestPackageByName("clock")
             if (!clockPkg.isNullOrBlank()) appIndex.launch(clockPkg, host) else false
         }
@@ -725,7 +708,7 @@ class AgentOrchestrator private constructor(private val context: Context) {
         is AgentAction.SetTimer -> {
             if (action.seconds != null) "Timer ${action.seconds}s" else "Opened timer"
         }
-        is AgentAction.TypeText -> "Typed \"${action.text}\""
+        is AgentAction.TypeText -> if (action.submit) "Submitted text" else "Typed text"
         is AgentAction.Scroll -> "Scrolled ${action.direction.name.lowercase()}"
         is AgentAction.Navigate -> "Went ${action.target.name.lowercase()}"
         is AgentAction.LaunchApp -> "Opened ${action.appName}"
@@ -762,20 +745,13 @@ class AgentOrchestrator private constructor(private val context: Context) {
         _uiState.update { it.copy(history = (listOf(step) + it.history).take(25)) }
     }
 
-    private fun cancelRunningJob() {
-        speechEngine.requestStopListening()
-        visionEngine.cancelActiveInference()
-        activeJob?.cancel()
-        activeJob = null
-    }
-
     private fun loadInitialUiState(): AgentUiState {
         val savedTheme = prefs.getString(KEY_THEME_MODE, ThemeMode.SYSTEM.name)
         val themeMode = ThemeMode.entries.firstOrNull { it.name == savedTheme } ?: ThemeMode.SYSTEM
         return AgentUiState(
             overlayVisible = prefs.getBoolean(KEY_OVERLAY_VISIBLE, true),
-            activeVlmModelId = prefs.getString(KEY_ACTIVE_VLM_ID, ModelCatalog.ID_GEMMA4_E2B_G6)
-                ?: ModelCatalog.ID_GEMMA4_E2B_G6,
+            activeVlmModelId = prefs.getString(KEY_ACTIVE_VLM_ID, null)
+                ?.takeIf { id -> ModelCatalog.visibleVlmModels.any { it.id == id } } ?: ModelCatalog.defaultVision.id,
             activeSttModelId = prefs.getString(KEY_ACTIVE_STT_ID, ModelCatalog.ID_PARAKEET_V3)
                 ?: ModelCatalog.ID_PARAKEET_V3,
             themeMode = themeMode,
@@ -784,6 +760,7 @@ class AgentOrchestrator private constructor(private val context: Context) {
     }
 
     companion object {
+        private val EMPTY_SCREEN = UiSnapshot("", 1, 1, emptyList())
         private const val PREFS_NAME = "skydive_prefs"
         private const val KEY_OVERLAY_VISIBLE = "overlay_visible"
         private const val KEY_ACTIVE_VLM_ID = "active_vlm_id"

@@ -121,7 +121,7 @@ sealed class AgentAction {
 
 enum class ExecutionRoute {
     FAST_PATH,
-    VISION_NPU,
+    VISION,
     SAFETY,
     SYSTEM,
 }
@@ -147,7 +147,7 @@ enum class AgentStatus {
     LISTENING,
     TRANSCRIBING,
     FAST_PATH,
-    THINKING_NPU,
+    THINKING,
     COUNTDOWN,
     BLOCKED,
     ERROR,
@@ -165,7 +165,7 @@ data class AgentUiState(
     val pendingSendLabel: String = "",
     val activeBackendLabel: String = "Not loaded",
     val sttBackendLabel: String = "Android Offline STT",
-    val activeVlmModelId: String = "gemma-4-e2b-tensor-g6",
+    val activeVlmModelId: String = "",
     val activeSttModelId: String = "parakeet-tdt-v3-int8",
     val vlmLoading: Boolean = false,
     val history: List<ExecutionStep> = emptyList(),
