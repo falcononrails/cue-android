@@ -1,4 +1,7 @@
 import java.net.URI
+import java.security.DigestInputStream
+import java.security.MessageDigest
+import java.io.OutputStream
 
 plugins {
     alias(libs.plugins.android.application)
@@ -10,16 +13,30 @@ val sherpaAarFile = layout.projectDirectory.file("libs/sherpa-onnx-$sherpaAarVer
 val sherpaAarUrl =
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/v$sherpaAarVersion/sherpa-onnx-$sherpaAarVersion.aar"
 
-val downloadSherpaAar by tasks.registering {
+val downloadSherpaAar = tasks.register("downloadSherpaAar") {
     description = "Downloads sherpa-onnx Android AAR into app/libs/ if missing."
     group = "setup"
+    val expected = "1a0408dd0b315e20c2f7a340476c56e5581e923f44e0dc38e9f7750640905efc"
+    inputs.property("sha256", expected)
     outputs.file(sherpaAarFile)
     doLast {
-        if (!sherpaAarFile.exists() || sherpaAarFile.length() < 1_000_000L) {
+        fun verified(file: File): Boolean {
+            if (!file.isFile) return false
+            val digest = MessageDigest.getInstance("SHA-256")
+            DigestInputStream(file.inputStream(), digest).use { it.transferTo(OutputStream.nullOutputStream()) }
+            return digest.digest().joinToString("") { "%02x".format(it) } == expected
+        }
+        if (!verified(sherpaAarFile)) {
             sherpaAarFile.parentFile.mkdirs()
-            logger.lifecycle("Downloading $sherpaAarUrl ...")
-            URI(sherpaAarUrl).toURL().openStream().use { input ->
-                sherpaAarFile.outputStream().use { output -> input.copyTo(output) }
+            val part = File(sherpaAarFile.parentFile, "${sherpaAarFile.name}.part")
+            try {
+                URI(sherpaAarUrl).toURL().openStream().use { input ->
+                    part.outputStream().use { output -> input.copyTo(output) }
+                }
+                check(verified(part)) { "Sherpa AAR verification failed" }
+                part.copyTo(sherpaAarFile, overwrite = true)
+            } finally {
+                part.delete()
             }
         }
     }
@@ -37,6 +54,7 @@ android {
         applicationId = "com.skydive.pixel"
         minSdk = 31
         targetSdk = 36
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         versionCode = 1
         versionName = "1.0.0"
 
@@ -47,7 +65,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro",
@@ -115,6 +134,7 @@ dependencies {
     implementation(libs.gson)
     implementation(libs.commons.compress)
 
+    androidTestImplementation(libs.androidx.test.runner)
     testImplementation(libs.junit)
     testImplementation(libs.kotlinx.coroutines.test)
 }

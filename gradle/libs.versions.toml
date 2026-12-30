@@ -1,5 +1,5 @@
 [versions]
-agp = "9.0.1"
+agp = "9.5.3"
 kotlin = "2.4.0"
 composeBom = "2026.02.01"
 activityCompose = "1.11.0"
@@ -15,6 +15,7 @@ junit = "4.13.2"
 coroutinesTest = "1.11.0"
 
 [libraries]
+androidx-test-runner = { group = "androidx.test", name = "runner", version = "1.6.2" }
 androidx-core-ktx = { group = "androidx.core", name = "core-ktx", version.ref = "coreKtx" }
 androidx-activity-compose = { group = "androidx.activity", name = "activity-compose", version.ref = "activityCompose" }
 androidx-lifecycle-runtime-ktx = { group = "androidx.lifecycle", name = "lifecycle-runtime-ktx", version.ref = "lifecycle" }
