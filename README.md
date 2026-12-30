@@ -2,7 +2,7 @@
 
 Ask "Where's screen timeout in Settings?" and Cue highlights the result. Say "Tap screen timeout" to open it. Speech recognition and screen reading run on your phone.
 
-**[Download Cue.apk](https://github.com/falcononrails/cue-android/releases/download/v0.1.0/Cue.apk)** · 0.1.0 preview · Android 12+ · ARM64
+**[Download Cue.apk](https://github.com/falcononrails/cue-android/releases/latest/download/Cue.apk)** · [0.1.0](https://github.com/falcononrails/cue-android/releases/tag/v0.1.0) · Android 12+ · ARM64
 
 ## Get started
 
