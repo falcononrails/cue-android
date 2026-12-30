@@ -125,7 +125,7 @@ class CueBenchmark {
                     val correct = if (qa) result.rawText.contains("275")
                         else (ActionParser.parse(result.rawText) as? AgentAction.TapNode)?.nodeId == 6
                     Log.i("CueBench", "$backend qa=$qa inference=${result.latencyMs} total=$elapsed correct=$correct")
-                    check(correct) { "Incorrect response to synthetic task" }
+                    check(correct) { "Unexpected reply for $goal = ${result.rawText.take(180)}" }
                     if (i > 0) times += elapsed
                 }
                 Log.i("CueBench", "qa=$qa median=${times.sorted()[2]}ms")
