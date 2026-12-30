@@ -35,12 +35,19 @@ data class UiNode(
             .joinToString(" ")
             .trim()
 
-    fun isSearchField(): Boolean {
-        val label = FastPathRouter.normalize("$hintText $contentDescription $viewId")
-        if ("search" in label || "recherch" in label) return true
+    fun isSearchField(allowTypedText: Boolean = true): Boolean {
+        // Avoid matching the package prefix in a view ID, or buttons like "Clear search".
+        fun startsWithSearch(label: String) = FastPathRouter.normalize(label).substringBefore(' ') in searchLabels
+        if (startsWithSearch(hintText) || startsWithSearch(contentDescription)) return true
         val visible = FastPathRouter.normalize(text)
-        return visible == "search" || visible == "search here" || visible == "rechercher" ||
-            !editable && (visible.startsWith("search ") || visible.startsWith("rechercher "))
+        if (!editable) return startsWithSearch(visible)
+        if (allowTypedText && (visible in searchLabels || visible == "search here")) return true
+        return FastPathRouter.normalize(viewId.substringAfterLast('/'))
+            .split(' ').any { it in searchLabels }
+    }
+
+    private companion object {
+        val searchLabels = setOf("search", "rechercher", "recherche")
     }
 
     fun centerX(): Float = (boundsLeft + boundsRight) / 2f

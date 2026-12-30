@@ -13,7 +13,7 @@ object ActionParser {
     private val thoughtRegex = Regex("""<thought>.*?</thought>""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
     private val codeFenceRegex = Regex("""```(?:json)?\s*(.*?)\s*```""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
 
-    /** Screen text and model replies are untrusted. A question can never dispatch an action. */
+    /** A reply based on screen content can never dispatch an action for a question. */
     fun forGoal(rawOutput: String, visualQa: Boolean, highlightOnly: Boolean): AgentAction {
         val parsed = parse(rawOutput)
         if (parsed is AgentAction.Answer || parsed is AgentAction.Done || parsed is AgentAction.Blocked) return parsed

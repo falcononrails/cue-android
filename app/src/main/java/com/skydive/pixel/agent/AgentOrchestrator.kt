@@ -17,6 +17,7 @@ import com.skydive.pixel.core.ActionParser
 import com.skydive.pixel.core.AgentAction
 import com.skydive.pixel.core.AgentStatus
 import com.skydive.pixel.core.AgentUiState
+import com.skydive.pixel.core.AppSearch
 import com.skydive.pixel.core.ExecutionRoute
 import com.skydive.pixel.core.ExecutionStep
 import com.skydive.pixel.core.FastPathRouter
@@ -388,6 +389,10 @@ class AgentOrchestrator private constructor(private val context: Context) {
         val visualQa = FastPathRouter.isVisualQuestionCommand(goal)
         val highlightOnly = FastPathRouter.isHighlightCommand(goal)
         val multiStep = !visualQa && !highlightOnly && FastPathRouter.isMultiStepGoal(goal)
+        val firstScreen = initialScreen ?: service.captureUiSnapshot()
+        if (!highlightOnly && !multiStep && (visualQa || FastPathRouter.isUnresolvedPhrase(goal)) &&
+            tryAppSearch(goal, firstScreen, service, vlmSpec, overallStartMs, sttLatencyMs)
+        ) return
         val stepHistory = mutableListOf<String>()
         val maxSteps = when {
             visualQa -> 1
@@ -409,7 +414,7 @@ class AgentOrchestrator private constructor(private val context: Context) {
             val stepStart = SystemClock.elapsedRealtime()
             val snapshot = when {
                 visualQa -> EMPTY_SCREEN
-                stepIdx == 1 && initialScreen != null -> initialScreen
+                stepIdx == 1 -> firstScreen
                 else -> service.captureUiSnapshot()
             }
             val bitmap = service.captureScreenshotBitmap()
@@ -534,6 +539,44 @@ class AgentOrchestrator private constructor(private val context: Context) {
 
         val message = "I reached the step limit. Check the screen before continuing."
         _uiState.update { it.copy(status = AgentStatus.IDLE, statusMessage = message, activeAnswer = message) }
+    }
+
+    private suspend fun tryAppSearch(
+        goal: String,
+        screen: UiSnapshot,
+        service: SkydiveAccessibilityService,
+        spec: ModelSpec,
+        startMs: Long,
+        sttLatencyMs: Long?,
+    ): Boolean {
+        if (AppSearch.control(screen) == null) return false
+        _uiState.update { it.copy(status = AgentStatus.THINKING, statusMessage = "Thinking…") }
+        val decision = visionEngine.classifySearch(spec, goal).getOrNull() ?: return false
+        val query = AppSearch.spokenQuery(decision.rawText, goal) ?: return false
+        currentCoroutineContext().ensureActive()
+        val fresh = service.captureUiSnapshot()
+        val searched = AppSearch.sameControl(screen, fresh) &&
+            AppSearch.run(query, goal, fresh, service::captureUiSnapshot) { action, current ->
+                when (action) {
+                    is AgentAction.TapNode -> service.executeTapNode(action.nodeId, current)
+                    is AgentAction.TypeText -> service.executeTypeText(action.text, action.nodeId, current, action.submit)
+                    else -> false
+                }
+            }
+        currentCoroutineContext().ensureActive()
+        val elapsed = SystemClock.elapsedRealtime() - startMs
+        val message = if (searched) "Searched for $query" else "I couldn't search here. Open the search box and try again."
+        _uiState.update {
+            it.copy(
+                status = AgentStatus.IDLE,
+                activeAnswer = if (searched) "" else message,
+                statusMessage = message,
+                lastActionTitle = message,
+                lastActionMeta = "${decision.backendLabel} · $elapsed ms",
+            )
+        }
+        logStep(goal, ExecutionRoute.VISION, message, elapsed, sttLatencyMs, decision.backendLabel)
+        return true
     }
 
     private fun showActionFailure() {

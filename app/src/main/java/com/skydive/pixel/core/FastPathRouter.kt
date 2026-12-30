@@ -216,6 +216,12 @@ object FastPathRouter {
         return isVisualQuestion(trimmed, core, norm)
     }
 
+    // Speech recognition can drop punctuation on short requests.
+    fun isUnresolvedPhrase(raw: String): Boolean {
+        val norm = normalize(stripPolitePrefix(raw.trim()))
+        return actionStarters.none { norm.startsWith(it) } && typePrefixes.none { norm.startsWith(it) }
+    }
+
     private val multiStepMarkers = listOf(
         " and then ", " then ", " and ", " after that ",
         " et puis ", " puis ", " ensuite ", " et ",

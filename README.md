@@ -6,6 +6,8 @@ Skydive runs on the phone. It uses Android's accessibility service to read label
 
 Inspired by Paolo Rosson's Skydive demo.
 
+On `main`, try asking "Nearby restaurants?" in a map app. If the app exposes a search control, Skydive can look up "restaurants" and leave the results on screen. "How many minutes are left?" reads the screen instead. This is in development for 1.1.0.
+
 ## Which Pixels work?
 
 The app targets Tensor Pixels running Android 12 or later. You can try it without downloading a vision model. Opening apps, scrolling, tapping named buttons and checking the battery all work without Gemma.
@@ -41,7 +43,7 @@ Use `-SkipVlm` for speech only, `-UseMoonshine` for English only or `-Portable` 
 
 ## What stays on the phone
 
-Skydive uses the internet to download models. It processes speech and screenshots locally and keeps recent commands in memory. Apps you control still use their own network connections. Searching in Maps sends the search to Maps.
+Skydive uses the internet to download models. It processes speech and screenshots locally and keeps recent commands in memory. Apps you control still use their own network connections. A question can start a search in the current app. Only words from your request go into that search, and the app may send them to its servers.
 
 Skydive checks app names and button labels for payment actions. It pauses for 2.5 seconds before actions it recognizes as sending, posting, deleting or calling. Speak or tap Stop during the countdown to cancel. Labels can be missing or misleading, so stop listening before you handle anything sensitive.
 
@@ -57,4 +59,4 @@ To time the models on a connected phone, install the default speech and vision m
 .\scripts\benchmark-pixel.ps1
 ```
 
-The benchmark uses a generated settings screen and the English and French recordings included with Parakeet. It doesn't record the mic or tap anything. Vision timings include scaling, JPEG encoding and inference. They exclude screen capture and speech recognition.
+The benchmark uses a generated settings screen and the English and French recordings included with Parakeet. It checks whether Gemma can tell a lookup from a question about the current screen. It doesn't record the mic or tap anything. Vision timings include scaling, JPEG encoding and inference. They exclude screen capture and speech recognition.

@@ -15,6 +15,7 @@ import com.skydive.pixel.ai.ModelCatalog
 import com.skydive.pixel.ai.transcribe
 import com.skydive.pixel.core.ActionParser
 import com.skydive.pixel.core.AgentAction
+import com.skydive.pixel.core.AppSearch
 import com.skydive.pixel.core.AppEntry
 import com.skydive.pixel.core.FastPathRouter
 import com.skydive.pixel.core.SafetyGuard
@@ -53,6 +54,32 @@ class PixelBenchmark {
             times.sort()
             Log.i("PixelBench", "$command median=${times[120] / 1000}us p95=${times[228] / 1000}us")
         }
+    }
+
+    @Test
+    fun lookup() = runBlocking {
+        assumeTrue(args.getString("pixelBench") == "true")
+        val spec = args.getString("visionModel")?.let { requireNotNull(ModelCatalog.find(it)) }
+            ?: ModelCatalog.defaultVision
+        val engine = AgentOrchestrator.getInstance(context).visionEngine
+        val examples = listOf(
+            "Nearby restaurants?" to "restaurants",
+            "How many minutes are left?" to null,
+            "Any pharmacies around here?" to "pharmacies",
+            "What's the speed limit?" to null,
+            "Des cafés à proximité ?" to "cafés",
+            "Are any restaurants visible on the screen?" to null,
+            "Nearby restaurants" to "restaurants",
+            "Read the name of the road" to null,
+        )
+        val correct = examples.count { (goal, expected) ->
+            val result = engine.classifySearch(spec, goal).getOrThrow()
+            val query = AppSearch.spokenQuery(result.rawText, goal)
+            Log.i("PixelBench", "lookup=$goal correct=${expected == query} ms=${result.latencyMs}")
+            query == expected
+        }
+        Log.i("PixelBench", "Lookup decisions $correct/${examples.size}")
+        check(correct == examples.size) { "Unexpected lookup decisions ($correct/${examples.size})" }
     }
 
     @Test
