@@ -43,10 +43,14 @@ class ScreenActionOverlay(
                 WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
                     WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
                 PixelFormat.TRANSLUCENT,
-            )
+            ).apply {
+                // Targets are in full display coordinates, including the cutout and bars.
+                setFitInsetsTypes(0)
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+            }
             try {
                 windowManager.addView(view, params)
                 canvasView = view
@@ -59,9 +63,8 @@ class ScreenActionOverlay(
         handler.post {
             val view = canvasView ?: return@post
             val (fromX, fromY) = view.lastCursorPosition()
-            view.setEffect(Effect.Tap(fromX, fromY, x, y, bounds))
+            startAnim(view, Effect.Tap(fromX, fromY, x, y, bounds), durationMs = 460L)
             view.updateCursorPosition(x, y)
-            startAnim(view, durationMs = 460L)
         }
     }
 
@@ -69,26 +72,23 @@ class ScreenActionOverlay(
         handler.post {
             val view = canvasView ?: return@post
             val (fromX, fromY) = view.lastCursorPosition()
-            view.setEffect(Effect.Highlight(fromX, fromY, x, y, bounds, underline))
+            startAnim(view, Effect.Highlight(fromX, fromY, x, y, bounds, underline), durationMs = 3200L)
             view.updateCursorPosition(x, y)
-            startAnim(view, durationMs = 3200L)
         }
     }
 
     fun showSwipe(startX: Float, startY: Float, endX: Float, endY: Float) {
         handler.post {
             val view = canvasView ?: return@post
-            view.setEffect(Effect.Swipe(startX, startY, endX, endY))
+            startAnim(view, Effect.Swipe(startX, startY, endX, endY), durationMs = 480L)
             view.updateCursorPosition(endX, endY)
-            startAnim(view, durationMs = 480L)
         }
     }
 
     fun showBlocked(bounds: RectF?, x: Float, y: Float) {
         handler.post {
             val view = canvasView ?: return@post
-            view.setEffect(Effect.Blocked(bounds, x, y))
-            startAnim(view, durationMs = 650L)
+            startAnim(view, Effect.Blocked(bounds, x, y), durationMs = 650L)
         }
     }
 
@@ -117,8 +117,10 @@ class ScreenActionOverlay(
         }
     }
 
-    private fun startAnim(view: ActionCanvasView, durationMs: Long) {
+    private fun startAnim(view: ActionCanvasView, effect: Effect, durationMs: Long) {
+        // cancel() also calls the old end listener, which clears the previous effect.
         animator?.cancel()
+        view.setEffect(effect)
         view.visibility = View.VISIBLE
         animator = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = durationMs
@@ -158,6 +160,7 @@ class ScreenActionOverlay(
     }
 
     private class ActionCanvasView(context: Context) : View(context) {
+        private val screenOrigin = IntArray(2)
         private val scratchBounds = RectF()
         private var effect: Effect? = null
         var progress: Float = 0f
@@ -222,6 +225,18 @@ class ScreenActionOverlay(
 
         override fun onDraw(canvas: Canvas) {
             val e = effect ?: return
+            // Some window managers still inset overlays. Read the actual position after
+            // layout, including after a rotation. All effects share the same transform.
+            getLocationOnScreen(screenOrigin)
+            val left = screenOrigin[0].toFloat()
+            val top = screenOrigin[1].toFloat()
+            val save = canvas.save()
+            canvas.translate(-left, -top)
+            drawEffect(canvas, e, left, top)
+            canvas.restoreToCount(save)
+        }
+
+        private fun drawEffect(canvas: Canvas, e: Effect, screenX: Float, screenY: Float) {
             val fade = (1f - progress).coerceIn(0f, 1f)
 
             when (e) {
@@ -283,9 +298,10 @@ class ScreenActionOverlay(
                         circlePaint.color = withAlpha(accentColor, (alphaScale * 245).toInt())
                         val inset = circleHaloPaint.strokeWidth / 2f
                         if (e.underline && e.bounds != null) {
-                            val left = e.bounds.left.coerceAtLeast(inset)
-                            val right = e.bounds.right.coerceAtMost(width - inset)
-                            val y = e.bounds.bottom.coerceAtMost(height - inset)
+                            val left = e.bounds.left.coerceAtLeast(screenX + inset)
+                            val right = e.bounds.right.coerceAtMost(screenX + width - inset)
+                            val y = e.bounds.bottom.coerceAtMost(screenY + height - inset)
+                            if (left >= right || y < screenY + inset) return
                             val tip = left + (right - left) * sweepFraction
                             canvas.drawLine(left, y, tip, y, circleHaloPaint)
                             canvas.drawLine(left, y, tip, y, circlePaint)
@@ -304,7 +320,8 @@ class ScreenActionOverlay(
                             oval.set(e.x - minRadius, e.y - minRadius, e.x + minRadius, e.y + minRadius)
                         }
                         // Keep the full stroke visible around edge-to-edge rows and on white screens.
-                        oval.intersect(inset, inset, width - inset, height - inset)
+                        if (!oval.intersect(screenX + inset, screenY + inset,
+                                screenX + width - inset, screenY + height - inset)) return
                         val sweepAngle = 360f * sweepFraction
                         canvas.drawArc(oval, -90f, sweepAngle, false, circleHaloPaint)
                         canvas.drawArc(oval, -90f, sweepAngle, false, circlePaint)
