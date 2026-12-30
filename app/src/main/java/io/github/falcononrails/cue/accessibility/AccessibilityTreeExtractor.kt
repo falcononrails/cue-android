@@ -33,12 +33,14 @@ object AccessibilityTreeExtractor {
         val path = mutableListOf<Int>()
         var remaining = 1_000
 
-        fun walk(node: AccessibilityNodeInfo?, ancestorClickable: Boolean) {
+        fun walk(node: AccessibilityNodeInfo?, ancestorClickDepth: Int?, selected: Boolean, checkable: Boolean) {
             if (node == null || collected.size >= MAX_NODES || path.size > 64 || --remaining < 0) return
             val pkg = node.packageName?.toString().orEmpty()
             if (pkg == ignoredPackage || node.isPassword) return
 
-            val effectiveClickable = node.isClickable || ancestorClickable
+            val clickDepth = if (node.isClickable) path.size else ancestorClickDepth
+            val isSelected = node.isSelected || (selected && !node.isClickable)
+            val isCheckable = node.isCheckable || (checkable && !node.isClickable)
 
             if (node.isVisibleToUser) {
                 val rect = Rect()
@@ -52,7 +54,7 @@ object AccessibilityTreeExtractor {
                     val desc = node.contentDescription?.toString()?.trim().orEmpty()
                     val hint = node.hintText?.toString()?.trim().orEmpty()
                     val isEditable = node.isEditable
-                    val isClickable = effectiveClickable
+                    val isClickable = clickDepth != null
                     val isScrollable = node.isScrollable
 
                     val hasMeaning = text.isNotEmpty() || desc.isNotEmpty() || hint.isNotEmpty() || isEditable
@@ -90,6 +92,9 @@ object AccessibilityTreeExtractor {
                                     },
                                     enabled = node.isEnabled,
                                     path = path.toList(),
+                                    selected = isSelected,
+                                    checkable = isCheckable,
+                                    clickDepth = clickDepth,
                                 ),
                             )
                         }
@@ -107,13 +112,13 @@ object AccessibilityTreeExtractor {
                 }
                 if (child != null) {
                     path.add(i)
-                    walk(child, effectiveClickable)
+                    walk(child, clickDepth, isSelected, isCheckable)
                     path.removeAt(path.lastIndex)
                 }
             }
         }
 
-        walk(root, false)
+        walk(root, null, false, false)
 
         return UiSnapshot(
             packageName = activePkg,

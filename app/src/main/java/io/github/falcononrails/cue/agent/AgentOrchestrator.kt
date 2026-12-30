@@ -22,6 +22,7 @@ import io.github.falcononrails.cue.core.AppSearch
 import io.github.falcononrails.cue.core.ExecutionRoute
 import io.github.falcononrails.cue.core.ExecutionStep
 import io.github.falcononrails.cue.core.FastPathRouter
+import io.github.falcononrails.cue.core.ListQuestion
 import io.github.falcononrails.cue.core.Location
 import io.github.falcononrails.cue.core.PointLocator
 import io.github.falcononrails.cue.core.PointStyle
@@ -311,10 +312,15 @@ class AgentOrchestrator private constructor(private val context: Context) {
             stopNow("Stopped by voice")
             return
         }
-        if (routed is AgentAction.SystemQuery) {
-            val answer = DeviceInfoHelper.resolve(context, routed.kind)
+        val instantAnswer = when (routed) {
+            is AgentAction.Answer -> routed.text
+            is AgentAction.SystemQuery -> DeviceInfoHelper.resolve(context, routed.kind)
+            else -> null
+        }
+        if (instantAnswer != null) {
+            val answer = instantAnswer
             val elapsed = SystemClock.elapsedRealtime() - startMs
-            Log.i("Cue", "SystemQuery '${routed.kind}' in ${elapsed}ms")
+            Log.i("Cue", "FastPath answer in ${elapsed}ms")
             _uiState.update {
                 it.copy(
                     status = AgentStatus.IDLE,
@@ -366,7 +372,14 @@ class AgentOrchestrator private constructor(private val context: Context) {
             ) {
                 ExecutionOutcome.EXECUTED -> {
                     val elapsed = SystemClock.elapsedRealtime() - startMs
-                    Log.i("Cue", "FastPath '${routed.javaClass.simpleName}' in ${elapsed}ms")
+                    val kind = when (routed) {
+                        is AgentAction.TapNode -> "tap node=${routed.nodeId}"
+                        is AgentAction.HighlightNode -> "highlight node=${routed.nodeId}"
+                        is AgentAction.Scroll -> "scroll ${routed.direction}"
+                        is AgentAction.LaunchApp -> "launch"
+                        else -> "action"
+                    }
+                    Log.i("Cue", "FastPath $kind in ${elapsed}ms")
                     _uiState.update {
                         it.copy(
                             status = AgentStatus.IDLE,
@@ -419,8 +432,59 @@ class AgentOrchestrator private constructor(private val context: Context) {
         val highlightOnly = target != null
         val visualQa = !highlightOnly && FastPathRouter.isVisualQuestionCommand(goal)
         val multiStep = !visualQa && !highlightOnly && FastPathRouter.isMultiStepGoal(goal)
-        val firstScreen = initialScreen ?: service.captureUiSnapshot()
-        if (!highlightOnly && !multiStep && (visualQa || FastPathRouter.isUnresolvedPhrase(goal)) &&
+        var firstScreen = initialScreen ?: service.captureUiSnapshot()
+        var canSearch = !highlightOnly && !multiStep && !ListQuestion.visibleOnly(goal)
+        if (visualQa && ListQuestion.eligible(goal, firstScreen)) {
+            _uiState.update { it.copy(status = AgentStatus.THINKING, statusMessage = "Checking the list…") }
+            val direct = ListQuestion.namedSubject(goal)
+            val name = direct ?: visionEngine.identifyListItem(vlmSpec, goal)
+                .getOrNull()?.let { ListQuestion.suggestedSubject(it.rawText, goal) }
+            if (name != null) {
+                val host = AndroidPointHost(service)
+                // Inference can outlive the original window. Revalidate it before scrolling.
+                val current = if (direct == null) host.capture() else firstScreen
+                if (current.packageName != firstScreen.packageName || current.windowId != firstScreen.windowId) {
+                    showActionFailure()
+                    return
+                }
+                val location = PointLocator(host).lookThroughList(current) { ListQuestion.find(name, it) }
+                currentCoroutineContext().ensureActive()
+                when (location) {
+                    is Location.Found -> {
+                        canSearch = false
+                        firstScreen = location.screen
+                        val evidence = ListQuestion.evidence(location)
+                        Log.i("Cue", "List lookup matched node=${location.node.id} grouped=${evidence != null}")
+                        if (evidence != null) {
+                            val result = visionEngine.answerFromRow(vlmSpec, goal, evidence).getOrNull()
+                            currentCoroutineContext().ensureActive()
+                            val answer = result?.let { ActionParser.forGoal(it.rawText, true, false) } as? AgentAction.Answer
+                            if (answer != null && !answer.text.startsWith("UNKNOWN", true)) {
+                                service.showHighlightNode(location.node.id, location.screen)
+                                showAnswer(goal, answer.text, result.backendLabel, SystemClock.elapsedRealtime() - overallStartMs, sttLatencyMs)
+                                return
+                            }
+                        }
+                    }
+                    is Location.CheckImage -> {
+                        firstScreen = location.screen
+                        Log.i("Cue", "List lookup missed")
+                        val add = ListQuestion.addControl(firstScreen)
+                        if (add != null && AppSearch.control(firstScreen) == null) {
+                            service.showHighlightNode(add.id, firstScreen)
+                            val message = "I didn't find $name in the list. Try “${add.displayLabel()}”."
+                            showAnswer(goal, message, "List", SystemClock.elapsedRealtime() - overallStartMs, sttLatencyMs)
+                            return
+                        }
+                    }
+                    is Location.Miss -> {
+                        showAnswer(goal, location.message, "List", SystemClock.elapsedRealtime() - overallStartMs, sttLatencyMs)
+                        return
+                    }
+                }
+            }
+        }
+        if (canSearch && (visualQa || FastPathRouter.isUnresolvedPhrase(goal)) &&
             tryAppSearch(goal, firstScreen, service, vlmSpec, overallStartMs, sttLatencyMs)
         ) return
         val stepHistory = mutableListOf<String>()
@@ -490,23 +554,7 @@ class AgentOrchestrator private constructor(private val context: Context) {
             }
             when (action) {
                 is AgentAction.Answer -> {
-                    _uiState.update {
-                        it.copy(
-                            status = AgentStatus.IDLE,
-                            activeAnswer = action.text,
-                            lastActionTitle = action.text.take(44),
-                            lastActionMeta = "${visionRes.backendLabel} · ${visionRes.latencyMs} ms",
-                            statusMessage = action.text,
-                        )
-                    }
-                    logStep(
-                        transcript = goal,
-                        route = ExecutionRoute.VISION,
-                        summary = action.text.take(80),
-                        latencyMs = visionRes.latencyMs,
-                        sttLatencyMs = if (stepIdx == 1) sttLatencyMs else null,
-                        detail = visionRes.backendLabel,
-                    )
+                    showAnswer(goal, action.text, visionRes.backendLabel, visionRes.latencyMs, sttLatencyMs.takeIf { stepIdx == 1 })
                     return
                 }
 
@@ -569,6 +617,17 @@ class AgentOrchestrator private constructor(private val context: Context) {
 
         val message = "I reached the step limit. Check the screen before continuing."
         _uiState.update { it.copy(status = AgentStatus.IDLE, statusMessage = message, activeAnswer = message) }
+    }
+
+    private fun showAnswer(goal: String, answer: String, backend: String, elapsed: Long, stt: Long?) {
+        _uiState.update { it.copy(
+            status = AgentStatus.IDLE,
+            activeAnswer = answer,
+            lastActionTitle = answer.take(44),
+            lastActionMeta = "$backend · $elapsed ms",
+            statusMessage = answer,
+        ) }
+        logStep(goal, ExecutionRoute.VISION, answer.take(80), elapsed, stt, backend)
     }
 
     private suspend fun tryAppSearch(

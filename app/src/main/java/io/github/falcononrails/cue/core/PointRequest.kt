@@ -2,12 +2,13 @@ package io.github.falcononrails.cue.core
 
 enum class PointStyle { AUTO, CIRCLE, UNDERLINE }
 
-/** A request to point has no authority to activate the target, even when it names an action. */
+/** Only an unqualified "show me" can also request opening visible content. */
 internal data class PointRequest(
     val target: String,
     val inSettings: Boolean,
     val visibleOnly: Boolean,
     val style: PointStyle = PointStyle.AUTO,
+    val showContent: Boolean = false,
 ) {
     val subject = uiSuffix.replace(target, "").trim().ifBlank { target }
     private val queries = listOf(target, subject).map(::key).filter { it.isNotBlank() }.distinct()
@@ -34,7 +35,8 @@ internal data class PointRequest(
                             !resultsOnly && query.length >= 5 && name.length >= 5 ->
                                 FastPathRouter.similarity(query, name).takeIf { it >= 0.8 } ?: continue
                             else -> continue
-                        } - index * 0.02 + (if (node.clickable) 0.01 else 0.0)
+                        } - index * 0.02 + (if (node.clickable || node.selected) 0.01 else 0.0) -
+                            (if (label.contains('\n')) 0.03 else 0.0)
                         if (score > bestScore) {
                             best = node
                             bestScore = score
@@ -53,7 +55,8 @@ internal data class PointRequest(
             """^(?:(?:tell|show) me where(?: is| are)?|where(?: on (?:the |this |my )?screen (?:is|are)|['’]s|s| (?:is|are)| (?:can|do|would) I| to| in (?:the )?settings (?:is|are))|how (?:can|do) I find) +""" +
                 """(?:(?:I (?:can )?|to )?(?:go to )?(?:find|access|change|adjust|enable|disable|turn (?:on|off)|switch (?:on|off)|set up) +)?""",
         )
-        private val show = pattern("""^(?:show(?: me)?|montre[- ]moi|où est|ou est|où se trouve|ou se trouve) +""")
+        private val show = pattern("""^(?:show(?: me)?|montre[- ]moi) +""")
+        private val where = pattern("""^(?:où est|ou est|où se trouve|ou se trouve) +""")
         private val draw = pattern(
             """^(?:(?:draw a )?circle(?: around)?|highlight|underline|point (?:at|to|out)|entoure|surligne) +""",
         )
@@ -68,7 +71,7 @@ internal data class PointRequest(
         private fun key(text: String) = joinLetters(FastPathRouter.normalize(text))
 
         fun parse(core: String): PointRequest? {
-            val prefix = prompt.find(core) ?: show.find(core) ?: draw.find(core) ?: return null
+            val prefix = prompt.find(core) ?: where.find(core) ?: show.find(core) ?: draw.find(core) ?: return null
             var name = core.substring(prefix.range.last + 1).trim()
             // Speech can include both an inverted question and a trailing "is".
             name = end.replace(name, "")
@@ -84,7 +87,8 @@ internal data class PointRequest(
                 prefix.value.contains("circle", true) || prefix.value.startsWith("entoure", true) -> PointStyle.CIRCLE
                 else -> PointStyle.AUTO
             }
-            return PointRequest(joinLetters(name), settings, onScreen || draw.containsMatchIn(core), style)
+            val content = show.matches(prefix.value) && !settings && !onScreen && !uiSuffix.containsMatchIn(name)
+            return PointRequest(joinLetters(name), settings, onScreen || draw.containsMatchIn(core), style, content)
         }
     }
 }

@@ -19,6 +19,10 @@ data class UiNode(
     val checked: Boolean = false,
     val enabled: Boolean = true,
     val path: List<Int> = emptyList(),
+    val selected: Boolean = false,
+    val checkable: Boolean = false,
+    // Multiple text nodes in a card can share the same clickable ancestor.
+    val clickDepth: Int? = null,
 ) {
     fun displayLabel(): String {
         val primary = text.trim()

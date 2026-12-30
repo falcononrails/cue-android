@@ -2,7 +2,7 @@
 
 Ask "Where's screen timeout in Settings?" and Cue highlights the result. Say "Tap screen timeout" to open it. Speech recognition and screen reading run on your phone.
 
-**[Download Cue.apk](https://github.com/falcononrails/cue-android/releases/latest/download/Cue.apk)** · Android 12+ · ARM64
+**[Download Cue.apk](https://github.com/falcononrails/cue-android/releases/download/v0.1.0/Cue.apk)** · 0.1.0 preview · Android 12+ · ARM64
 
 ## Get started
 
@@ -10,7 +10,9 @@ Ask "Where's screen timeout in Settings?" and Cue highlights the result. Say "Ta
 2. Turn on **Cue** in **Settings > Accessibility** so it can read and tap controls. If Android blocks the switch, see [Google's guide to restricted settings](https://support.google.com/android/answer/12623953).
 3. Tap the floating mic. Try "Open Maps", then "Search for ramen". Say "stop" or tap **Stop** when you're done.
 
-"Show me the Reviews tab" marks the tab without tapping it. Cue can look up to three pages down a list. Add "on this screen" to keep the page still.
+"Show me the Menu tab" marks it. "Show me the menu" can open the tab or the first menu photo if you're already there. If you only want a pointer, say "Where's the menu?"
+
+Ask "What's the weather like in Tokyo?" from a list of saved cities. Cue can scroll up to three pages to find the matching entry. Say "on this screen" to keep the page still.
 
 Drag the pill onto the × to stop listening and hide both controls. Bring them back under **Settings > Floating pill** in Cue.
 

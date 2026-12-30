@@ -15,7 +15,7 @@ object FastPathRouter {
 
     private val visionQuestionPrefixes = listOf(
         "what ", "what's ", "whats ", "which ", "who ", "where on ", "when ",
-        "how much", "how many", "is there", "are there", "does it", "do they",
+        "how ", "is ", "are ", "does it", "do they",
         "can you read", "read this", "read the", "summarize", "summarise",
         "describe", "explain", "translate", "compare", "find the cheapest",
         "find the best", "tell me", "check if", "look at",
@@ -36,6 +36,10 @@ object FastPathRouter {
     )
     private val moreRequest = Regex("""^(?:show (?:me )?more|(?:scroll|swipe)(?: down)?(?: and)? (?:show (?:me )?|for |to see )?more|montre[- ]moi (?:la suite|plus))(?: |$)""")
     private val scrollRequest = Regex("""^(scroll|swipe)(?: (up|down|left|right))?(?: please| a bit| a little)?$""")
+    private val correction = Regex(
+        """^(?:(?:no|sorry)[, .!]+(?:\w+[.!] +)?)?i meant[ ,]+(?=(?:tap|click|open|show|highlight|circle) )""",
+        RegexOption.IGNORE_CASE,
+    )
 
     private val actionStarters = listOf(
         "open ", "show ", "tap ", "click ", "press ", "select ",
@@ -78,8 +82,14 @@ object FastPathRouter {
         // A control may itself be named Stop or Cancel. Pointing must never activate it.
         matchScroll(norm)?.let { return it }
         PointRequest.parse(core)?.let { request ->
+            if (request.showContent) ContentTarget.resolve(request.subject, snapshot)?.let { return it }
             val node = request.find(snapshot)
-            if (node != null) return AgentAction.HighlightNode(node.id, node.displayLabel())
+            if (node != null) {
+                if (request.showContent && ContentTarget.unrelatedAction(normalize(request.subject), normalize(node.displayLabel()))) {
+                    return AgentAction.Answer("I only found “${node.displayLabel()}”.")
+                }
+                return AgentAction.HighlightNode(node.id, node.displayLabel())
+            }
             return AgentAction.EscalateToVision("Locate ${request.target}")
         }
         if (isNormalizedStop(norm)) return AgentAction.Stop
@@ -135,13 +145,12 @@ object FastPathRouter {
                 return AgentAction.EscalateToVision("No confident UI node or app match for \"$openTarget\"")
             }
 
-            // Inside an app: check visible screen nodes FIRST so "open photos" on a restaurant page taps the Photos tab!
+            ContentTarget.resolve(openTarget, snapshot)?.let { return it }
+            matchOrdinalNode(openTarget, snapshot)?.let { return it }
             val nodeMatch = bestNodeMatch(openTarget, snapshot.nodes, requireClickable = true)
             if (nodeMatch != null && nodeMatch.score >= 0.85) {
-                return AgentAction.TapNode(nodeMatch.node.id, nodeMatch.node.displayLabel())
+                return nodeMatch.node.tapFor(openTarget)
             }
-            // Otherwise check ordinal like "open the first restaurant"
-            matchOrdinalNode(openTarget, snapshot)?.let { return it }
             // Otherwise check installed apps
             val appMatch = bestAppMatch(openTarget, installedApps)
             if (appMatch != null && appMatch.score >= 0.72) {
@@ -149,7 +158,7 @@ object FastPathRouter {
             }
             // Lower threshold fallback to visible node before escalating
             if (nodeMatch != null && nodeMatch.score >= 0.72) {
-                return AgentAction.TapNode(nodeMatch.node.id, nodeMatch.node.displayLabel())
+                return nodeMatch.node.tapFor(openTarget)
             }
             return AgentAction.EscalateToVision("No confident UI node or app match for \"$openTarget\"")
         }
@@ -161,9 +170,10 @@ object FastPathRouter {
         )
         if (tapTarget != null) {
             matchOrdinalNode(tapTarget, snapshot)?.let { return it }
+            ContentTarget.resolve(tapTarget, snapshot)?.let { return it }
             val nodeMatch = bestNodeMatch(tapTarget, snapshot.nodes, requireClickable = false)
             if (nodeMatch != null && nodeMatch.score >= 0.65) {
-                return AgentAction.TapNode(nodeMatch.node.id, nodeMatch.node.displayLabel())
+                return nodeMatch.node.tapFor(tapTarget)
             }
             return AgentAction.EscalateToVision("Could not find \"$tapTarget\" in UI tree")
         }
@@ -173,7 +183,7 @@ object FastPathRouter {
             matchOrdinalNode(norm, snapshot)?.let { return it }
             val nodeMatch = bestNodeMatch(core, snapshot.nodes, requireClickable = true)
             if (nodeMatch != null && nodeMatch.score >= 0.84) {
-                return AgentAction.TapNode(nodeMatch.node.id, nodeMatch.node.displayLabel())
+                return nodeMatch.node.tapFor(core)
             }
         }
 
@@ -218,7 +228,8 @@ object FastPathRouter {
         return multiStepMarkers.any { norm.contains(it) }
     }
 
-    private fun stripPolitePrefix(cleaned: String): String = spokenLeadIn.replaceFirst(cleaned, "")
+    private fun stripPolitePrefix(cleaned: String): String =
+        correction.replaceFirst(spokenLeadIn.replaceFirst(cleaned, ""), "")
 
     internal fun pointRequest(raw: String): PointRequest? {
         val core = stripPolitePrefix(raw.trim().trimEnd('.', '!', ',', '?')).trim()
@@ -404,7 +415,7 @@ object FastPathRouter {
     )
 
     private fun matchOrdinalNode(target: String, snapshot: UiSnapshot): AgentAction? {
-        val norm = normalize(target)
+        val norm = ContentTarget.mediaKey(target)
         val tokens = norm.split(' ').filter { it.isNotBlank() }
         val ordIndex = tokens.firstNotNullOfOrNull { ordinalMap[it] } ?: return null
         val nounTokens = tokens.filter { it !in ordinalMap.keys && it !in ordinalFillerTokens }
@@ -412,7 +423,8 @@ object FastPathRouter {
         val maxY = (snapshot.screenHeight * 0.92f).toInt()
         val allClickable = snapshot.nodes
             .filter { node ->
-                node.clickable &&
+                node.clickable && !node.editable && !node.checkable &&
+                    (node.packageName.isEmpty() || node.packageName == snapshot.packageName) &&
                     node.enabled &&
                     node.displayLabel().length >= 2 &&
                     node.centerY() in minY.toFloat()..maxY.toFloat() &&
@@ -420,22 +432,27 @@ object FastPathRouter {
             }
             .sortedWith(compareBy({ it.boundsTop / 40 }, { it.boundsLeft }))
 
-        // 1. Prefer clickable nodes matching the noun hint (e.g. "second ramen").
-        val nounMatches = if (nounTokens.isNotEmpty()) {
-            allClickable.filter { node ->
-                val labelNorm = normalize(node.displayLabel())
-                nounTokens.any { noun -> labelNorm.contains(noun) }
-            }
-        } else {
-            emptyList()
+        // All the requested words must match. A button containing one of them
+        // isn't the first picture, even when it comes before every picture.
+        val nounMatches = allClickable.filter { node ->
+            val words = ContentTarget.mediaKey(node.displayLabel()).split(' ')
+            nounTokens.all { it in words }
         }
-        // 2. Otherwise prefer content-area cards (tall rows/cards) over compact tabs/chips.
         val candidates = when {
-            nounMatches.isNotEmpty() -> nounMatches
+            nounTokens.isNotEmpty() && nounMatches.isNotEmpty() -> nounMatches
+            "photo" in nounTokens || nounTokens.size > 1 -> return null
             else -> allClickable.filter { it.height() >= 120 }.ifEmpty { allClickable }
         }
         val chosen = candidates.getOrNull(ordIndex) ?: return null
         return AgentAction.TapNode(chosen.id, chosen.displayLabel())
+    }
+
+    private fun UiNode.tapFor(subject: String): AgentAction {
+        val label = displayLabel()
+        if (ContentTarget.unrelatedAction(normalize(subject), normalize(label))) {
+            return AgentAction.Answer("I only found “$label”.")
+        }
+        return AgentAction.TapNode(id, label)
     }
 
     private data class ScoredNode(val node: UiNode, val score: Double)

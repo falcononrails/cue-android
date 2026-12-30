@@ -37,7 +37,7 @@ internal class PointLocator(private val host: PointHost) {
             }
             if (!inSettings) return Location.Miss("Settings search isn't available on this phone.")
         }
-        return lookThroughList(request, initial)
+        return lookThroughList(initial) { request.find(it) }
     }
 
     private fun sameWindow(a: UiSnapshot, b: UiSnapshot) =
@@ -115,19 +115,15 @@ internal class PointLocator(private val host: PointHost) {
         nodes.filter { !it.editable && !it.scrollable && it.boundsTop >= editor.boundsBottom }
             .map { it.searchableText() }.filter(String::isNotBlank)
 
-    private suspend fun lookThroughList(request: PointRequest, initial: UiSnapshot): Location {
-        // Only scroll an exposed list. Never swipe blindly or switch pages in a pager.
-        fun listOn(screen: UiSnapshot) = screen.nodes.filter {
-            it.scrollable && it.enabled && !it.horizontalScroll && !it.editable &&
-                it.packageName == screen.packageName && it.width() >= screen.screenWidth / 2 &&
-                it.height() >= screen.screenHeight / 3 && !it.className.contains("Pager")
-        }.maxByOrNull { it.width() * it.height() }
-        val list = listOn(initial) ?: return Location.CheckImage(initial)
+    suspend fun lookThroughList(initial: UiSnapshot, find: (UiSnapshot) -> UiNode?): Location {
+        currentCoroutineContext().ensureActive()
+        val list = initial.verticalList() ?: return Location.CheckImage(initial)
+        find(initial)?.let { return Location.Found(it, initial) }
         var screen = initial
         var moved = 0
         suspend fun step(forward: Boolean): Boolean {
             currentCoroutineContext().ensureActive()
-            val current = listOn(screen) ?: return false
+            val current = screen.verticalList() ?: return false
             if (current.path != list.path || current.viewId != list.viewId || current.className != list.className) return false
             if (!host.scroll(current, screen, forward)) return false
             delay(320)
@@ -137,11 +133,21 @@ internal class PointLocator(private val host: PointHost) {
         }
         while (moved < 3 && step(true)) {
             moved++
-            request.find(screen)?.let { return Location.Found(it, screen) }
+            find(screen)?.let { return Location.Found(it, screen) }
         }
         // Best effort to restore the starting page on a miss.
         while (moved > 0 && sameWindow(initial, screen) && step(false)) moved--
         val fresh = host.capture()
         return if (sameWindow(initial, fresh)) Location.CheckImage(fresh) else changed
     }
+}
+
+/** Scroll an exposed list. Never swipe blindly or switch pages in a pager. */
+internal fun UiSnapshot.verticalList(): UiNode? {
+    if (packageName.isBlank() || SafetyGuard.isBlockedPackage(packageName)) return null
+    return nodes.filter {
+        it.scrollable && it.enabled && !it.horizontalScroll && !it.editable &&
+            it.packageName == packageName && it.width() >= screenWidth / 2 &&
+            it.height() >= screenHeight / 3 && !it.className.contains("Pager")
+    }.maxByOrNull { it.width() * it.height() }
 }
