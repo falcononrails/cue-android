@@ -6,6 +6,7 @@ import android.os.SystemClock
 import android.provider.AlarmClock
 import android.util.Log
 import io.github.falcononrails.cue.accessibility.AndroidPointHost
+import io.github.falcononrails.cue.accessibility.ScreenTextLocator
 import io.github.falcononrails.cue.accessibility.SetOfMarkAnnotator
 import io.github.falcononrails.cue.accessibility.CueAccessibilityService
 import io.github.falcononrails.cue.ai.LiteRtVisionEngine
@@ -28,6 +29,8 @@ import io.github.falcononrails.cue.core.PointLocator
 import io.github.falcononrails.cue.core.PointStyle
 import io.github.falcononrails.cue.core.SafetyGuard
 import io.github.falcononrails.cue.core.SafetyVerdict
+import io.github.falcononrails.cue.core.ScreenTasks
+import io.github.falcononrails.cue.core.SpokenTask
 import io.github.falcononrails.cue.core.ThemeMode
 import io.github.falcononrails.cue.core.UiSnapshot
 import io.github.falcononrails.cue.core.awaitQuietWindow
@@ -52,6 +55,9 @@ class AgentOrchestrator private constructor(private val context: Context) {
     private val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val appIndex = AppLauncherIndex(context)
+    private val accountDialog = ScreenTasks.AccountDialog()
+    private val media = AndroidMedia(context)
+    private val screenText = ScreenTextLocator()
     val downloadManager = ModelDownloadManager(context)
     val visionEngine = LiteRtVisionEngine(context)
     val speechEngine = LocalSpeechEngine(context)
@@ -276,6 +282,7 @@ class AgentOrchestrator private constructor(private val context: Context) {
     @Synchronized
     fun stopNow(reason: String = "Stopped") {
         activeJob?.cancel()
+        accountDialog.clear()
         visionEngine.cancelActiveInference()
         _uiState.update {
             it.copy(
@@ -302,11 +309,29 @@ class AgentOrchestrator private constructor(private val context: Context) {
 
         val service = CueAccessibilityService.getInstance()
         var captured: UiSnapshot? = null
-        var routed = FastPathRouter.route(
-            transcript,
-            readScreen = { (service?.captureUiSnapshot() ?: EMPTY_SCREEN).also { captured = it } },
-            listApps = { appIndex.getApps() },
-        )
+        fun screen() = captured ?: (service?.captureUiSnapshot() ?: EMPTY_SCREEN).also { captured = it }
+        val task = SpokenTask.parse(transcript, ::screen, appIndex::getApps, accountDialog::matches)
+        if (task !is SpokenTask.Accounts) accountDialog.clear()
+        var routed = when {
+            task == null -> FastPathRouter.route(transcript, ::screen, appIndex::getApps)
+            task is SpokenTask.Transport -> AgentAction.Answer(media.transport(task.key))
+            service == null -> AgentAction.Answer("Enable Cue Accessibility to control apps.")
+            else -> {
+                val runner = ScreenTasks(service::captureUiSnapshot, accountDialog,
+                    readPicker = service::pickerRows, playing = media::playing,
+                    request = AndroidMedia(service)::request,
+                ) { action, current ->
+                    when (action) {
+                        is AgentAction.LaunchApp -> appIndex.launch(action.packageName, service)
+                        is AgentAction.TapNode -> service.executeTapNode(action.nodeId, current)
+                        is AgentAction.HighlightCoordinate -> service.showHighlightNormalized(action.normX, action.normY)
+                        is AgentAction.TypeText -> service.executeTypeText(action.text, action.nodeId, current, action.submit)
+                        else -> false
+                    }
+                }
+                AgentAction.Answer(runner.run(task, transcript, screen()))
+            }
+        }
         currentCoroutineContext().ensureActive()
         if (routed == AgentAction.Stop) {
             stopNow("Stopped by voice")
@@ -345,7 +370,16 @@ class AgentOrchestrator private constructor(private val context: Context) {
                         captured = location.screen
                         routed = AgentAction.HighlightNode(location.node.id, location.node.displayLabel())
                     }
-                    is Location.CheckImage -> captured = location.screen
+                    is Location.CheckImage -> {
+                        captured = location.screen
+                        if (request.visibleOnly && request.style != PointStyle.AUTO) {
+                            val label = screenText.find(service, location.screen, request.subject)
+                            if (label != null) {
+                                captured = location.screen.copy(nodes = listOf(label))
+                                routed = AgentAction.HighlightNode(label.id, request.subject)
+                            }
+                        }
+                    }
                     is Location.Miss -> {
                         val elapsed = SystemClock.elapsedRealtime() - startMs
                         _uiState.update { it.copy(
@@ -487,6 +521,11 @@ class AgentOrchestrator private constructor(private val context: Context) {
         if (canSearch && (visualQa || FastPathRouter.isUnresolvedPhrase(goal)) &&
             tryAppSearch(goal, firstScreen, service, vlmSpec, overallStartMs, sttLatencyMs)
         ) return
+        if (!visualQa && !highlightOnly && FastPathRouter.isUnresolvedPhrase(goal)) {
+            showAnswer(goal, "I didn't catch that. What should I open or look for?", "Cue",
+                SystemClock.elapsedRealtime() - overallStartMs, sttLatencyMs)
+            return
+        }
         val stepHistory = mutableListOf<String>()
         val maxSteps = when {
             visualQa -> 1

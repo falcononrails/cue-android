@@ -15,6 +15,7 @@ import io.github.falcononrails.cue.core.AgentAction
 import io.github.falcononrails.cue.core.AgentUiState
 import io.github.falcononrails.cue.core.NavigateTarget
 import io.github.falcononrails.cue.core.PointStyle
+import io.github.falcononrails.cue.core.RowBands
 import io.github.falcononrails.cue.core.ScrollDirection
 import io.github.falcononrails.cue.core.UiSnapshot
 import kotlin.coroutines.resume
@@ -166,6 +167,20 @@ class CueAccessibilityService : AccessibilityService() {
         }
     }
 
+    internal suspend fun pickerRows(screen: UiSnapshot): List<Int> {
+        val frame = captureScreenshotBitmap() ?: return emptyList()
+        return try {
+            val w = frame.width
+            val h = frame.height
+            if (w != screen.screenWidth || h != screen.screenHeight) return emptyList()
+            val pixels = IntArray(w * h)
+            frame.getPixels(pixels, 0, w, 0, 0, w, h)
+            RowBands.centers(w, h, pixels)
+        } finally {
+            frame.recycle()
+        }
+    }
+
     suspend fun executeTap(x: Float, y: Float, bounds: RectF? = null): Boolean {
         val (w, h) = screenSize()
         val cx = x.coerceIn(1f, (w - 1).toFloat())
@@ -292,10 +307,12 @@ class CueAccessibilityService : AccessibilityService() {
         if (!live.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)) return false
         if (!submit) return true
         // Never submit an old value after a rejected edit or a window change.
-        repeat(5) {
-            delay(32L)
-            if (rootInActiveWindow?.windowId != live.windowId || !live.refresh() || live.isPassword) return false
-            if (live.isFocused && live.text?.toString() == text) {
+        repeat(12) {
+            delay(40L)
+            val root = rootInActiveWindow ?: return@repeat
+            if (root.windowId != live.windowId || root.packageName?.toString() != snapshot.packageName) return false
+            if (!live.refresh() || live.isPassword) return false
+            if (live.isFocused && live.isEnabled && live.isVisibleToUser && live.text?.toString() == text) {
                 currentCoroutineContext().ensureActive()
                 return live.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
             }

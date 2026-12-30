@@ -60,6 +60,8 @@ object SafetyGuard {
     private val paymentPhrases = listOf(
         // English
         "pay now", "pay with", "google pay", "google wallet", "gpay", "apple pay", "samsung pay",
+        "confirm ride", "request ride", "request a ride", "confirm pickup", "confirm booking",
+        "book now", "reserve now", "order now", "confirm reservation", "confirmer la course",
         "buy now", "complete purchase", "confirm purchase", "confirm payment",
         "place order", "place your order", "complete order", "confirm order",
         "submit order", "checkout", "check out", "proceed to checkout",
@@ -79,6 +81,8 @@ object SafetyGuard {
         "pay", "buy", "purchase", "checkout", "subscribe", "donate", "transfer", "wallet",
         "payer", "acheter", "commander", "virement",
     )
+
+    private val rideConfirmation = Regex("""\b(?:request|confirm|book|reserve) (?:an? |your )?(?:uber\w*|lyft\w*|taxi|ride|trip|pickup)\b""")
 
     private val paymentCurrencyRegex = Regex(
         """\b(pay|buy|order|purchase|checkout|subscribe|payer|acheter|confirmer|commander|total)\b.{0,24}[\$€£¥₹]|[\$€£¥₹]\s*\d+([.,]\d{1,2})?\b.{0,20}\b(pay|buy|now|order|confirm|payer|acheter)\b""",
@@ -217,6 +221,9 @@ object SafetyGuard {
         viewId: String,
         userCommand: String,
     ): SafetyDecision {
+        if (rideConfirmation.containsMatchIn(normalize(combinedText).replace('_', ' '))) {
+            return SafetyDecision(SafetyVerdict.BLOCK_PAYMENT, "Review and confirm the ride yourself.", displayLabel)
+        }
         if (matchesPaymentIntent(combinedText) || matchesPaymentIntent(viewId.replace('_', ' ')) ||
             matchesPaymentIntent(userCommand)
         ) {

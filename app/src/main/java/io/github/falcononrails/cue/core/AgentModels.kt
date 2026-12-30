@@ -23,7 +23,10 @@ data class UiNode(
     val checkable: Boolean = false,
     // Multiple text nodes in a card can share the same clickable ancestor.
     val clickDepth: Int? = null,
+    val searchPlaceholder: Boolean = false,
 ) {
+    internal fun actionKey(): List<Int> = clickDepth?.let { path.take(it) } ?: listOf(-1, id)
+
     fun displayLabel(): String {
         val primary = text.trim()
         if (primary.isNotEmpty()) return primary
@@ -43,9 +46,14 @@ data class UiNode(
     fun isSearchField(allowTypedText: Boolean = true): Boolean {
         // Avoid matching the package prefix in a view ID, or buttons like "Clear search".
         fun startsWithSearch(label: String) = FastPathRouter.normalize(label).substringBefore(' ') in searchLabels
+        if (searchPlaceholder && editable) return true
         if (startsWithSearch(hintText) || startsWithSearch(contentDescription)) return true
         val visible = FastPathRouter.normalize(text)
-        if (!editable) return startsWithSearch(visible)
+        if (!editable) {
+            val role = FastPathRouter.normalize(viewId.substringAfterLast('/'))
+            return startsWithSearch(visible) || role.startsWith("navigation search") ||
+                role in setOf("search button", "search omnibox text box", "search bar", "search query")
+        }
         if (allowTypedText && (visible in searchLabels || visible == "search here")) return true
         return FastPathRouter.normalize(viewId.substringAfterLast('/'))
             .split(' ').any { it in searchLabels }
@@ -110,6 +118,7 @@ data class AppEntry(
     val label: String,
     val packageName: String,
     val aliases: List<String> = emptyList(),
+    val preinstalled: Boolean = false,
 ) {
     internal val normalizedNames = (listOf(label) + aliases).map(FastPathRouter::normalize).distinct()
 }

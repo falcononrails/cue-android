@@ -2,6 +2,7 @@ package io.github.falcononrails.cue.agent
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.SystemClock
 import io.github.falcononrails.cue.accessibility.CueAccessibilityService
@@ -28,6 +29,7 @@ class AppLauncherIndex(private val context: Context) {
                 label = label,
                 packageName = pkg,
                 aliases = buildAliases(label, pkg),
+                preinstalled = info.activityInfo.applicationInfo.flags and ApplicationInfo.FLAG_SYSTEM != 0,
             )
         }.distinctBy { it.packageName }
         cachedApps = entries
@@ -59,7 +61,8 @@ class AppLauncherIndex(private val context: Context) {
             add("google $lower")
         }
         when {
-            pkg.contains("maps") -> { add("maps"); add("google maps"); add("navigation") }
+            pkg.endsWith(".maps") -> { add("maps"); add("google maps"); add("navigation") }
+            pkg.contains("youtube.music") -> { add("youtube music"); add("yt music"); add("you tube music") }
             pkg.contains("youtube") && !pkg.contains("music") -> { add("youtube"); add("yt") }
             pkg.contains("chrome") -> { add("chrome"); add("google chrome"); add("browser") }
             pkg.contains("camera") -> { add("camera"); add("cam") }
@@ -67,7 +70,7 @@ class AppLauncherIndex(private val context: Context) {
             pkg.contains("settings") -> { add("settings"); add("parametres") }
             pkg.contains("whatsapp") -> add("whatsapp")
             pkg.contains("telegram") -> add("telegram")
-            pkg.contains("gmail") -> { add("gmail"); add("mail"); add("email") }
+            lower == "gmail" || pkg.contains("gmail") -> { add("gmail"); add("mail"); add("email") }
             pkg.contains("spotify") -> add("spotify")
             pkg.contains("clock") || pkg.contains("deskclock") -> { add("clock"); add("google clock"); add("alarm"); add("timer") }
             pkg.contains("calculator") -> { add("calculator"); add("calc") }

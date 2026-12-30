@@ -64,7 +64,9 @@ object AccessibilityTreeExtractor {
                         val effectiveLabel = text.ifEmpty { desc }.ifEmpty { hint }
                         // Deduplicate identical label at nearly identical bounds (common in Compose wrappers)
                         val dedupKey = "${effectiveLabel.lowercase()}|${rect.left / 12}|${rect.top / 12}|${rect.right / 12}|${rect.bottom / 12}|$isClickable|$isEditable"
-                        if (effectiveLabel.isEmpty() && !isEditable && !isScrollable) {
+                        val role = node.viewIdResourceName.orEmpty().substringAfterLast('/')
+                        if (effectiveLabel.isEmpty() && !isEditable && !isScrollable &&
+                            !role.startsWith("navigation_search") && role != "search_button") {
                             // Skip empty unlabeled clickable containers unless they have no labeled child
                         } else if (seenKeys.add(dedupKey)) {
                             collected.add(
@@ -124,7 +126,16 @@ object AccessibilityTreeExtractor {
             packageName = activePkg,
             screenWidth = screenWidth,
             screenHeight = screenHeight,
-            nodes = collected,
+            nodes = collected.map { node ->
+                // Compose often places the search hint in a separate text node
+                // inside an otherwise unlabeled editor.
+                if (node.editable && node.searchableText().isBlank() && collected.any { hint ->
+                        !hint.editable && hint.packageName == node.packageName && hint.isSearchField(false) &&
+                            hint.text.isNotBlank() && hint.boundsLeft >= node.boundsLeft &&
+                            hint.boundsRight <= node.boundsRight && hint.boundsTop >= node.boundsTop &&
+                            hint.boundsBottom <= node.boundsBottom
+                    }) node.copy(searchPlaceholder = true) else node
+            },
             windowId = root.windowId,
         )
     }

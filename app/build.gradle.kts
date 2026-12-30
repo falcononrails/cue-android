@@ -55,8 +55,8 @@ android {
         minSdk = 31
         targetSdk = 36
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 2
-        versionName = "0.1.0"
+        versionCode = 3
+        versionName = "0.2.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a")
@@ -121,6 +121,8 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.tooling)
 
     implementation(libs.kotlinx.coroutines.android)
+    // Bundle the Latin text model so pointing at text in an image works offline.
+    implementation("com.google.mlkit:text-recognition:16.0.1")
 
     // LiteRT-LM on-device VLM + Google Tensor NPU runtime
     implementation(libs.litertlm.android)

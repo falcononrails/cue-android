@@ -8,11 +8,17 @@ Ask "Where's screen timeout in Settings?" and Cue highlights the result. Say "Ta
 
 1. Install the APK, open Cue and allow microphone access.
 2. Turn on **Cue** in **Settings > Accessibility** so it can read and tap controls. If Android blocks the switch, see [Google's guide to restricted settings](https://support.google.com/android/answer/12623953).
-3. Tap the floating mic. Try "Open Maps", then "Search for ramen". Say "stop" or tap **Stop** when you're done.
+3. Tap the floating mic. Try "Find ramen on Google Maps". Say "stop" or tap **Stop** when you're done.
 
 "Show me the Menu tab" marks it. "Show me the menu" can open the tab or the first menu photo if you're already there. If you only want a pointer, say "Where's the menu?"
 
 Ask "What's the weather like in Tokyo?" from a list of saved cities. Cue can scroll up to three pages to find the matching entry. Say "on this screen" to keep the page still.
+
+Say "Play a song on YouTube Music" or name a track. "Next song", "pause" and "resume" go to the active player, even if you're in another app.
+
+"Show my Gmail accounts" opens the account list. Say "the second one" to choose the second row below the current account. On protected screens, Cue points to the row so you can tap it yourself. If it can't verify the order, it leaves the list open.
+
+"Book a ride on Uber" opens the destination field. Say "Take me to Gare de Lyon" or type a destination. You choose the result and confirm the ride.
 
 Drag the pill onto the × to stop listening and hide both controls. Bring them back under **Settings > Floating pill** in Cue.
 
@@ -30,6 +36,8 @@ Tensor G5 and G6 use chip-specific NPU models. Other devices time the CPU and GP
 ## Privacy and permissions
 
 Speech and screenshots stay on your device. Apps you control may send searches or other input to their own servers.
+
+If you say "circle" or "underline" and Android doesn't expose the label, Cue can look for the text in the image using the bundled ML Kit model. Google collects [SDK diagnostics and usage data](https://developers.google.com/ml-kit/android-data-disclosure). The pointer for protected account lists uses the spacing between rows.
 
 Cue blocks payment controls it recognizes and waits 2.5 seconds before actions it identifies as sending, deleting or calling. It can miss a label. Stop listening before handling sensitive information.
 

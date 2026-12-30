@@ -50,12 +50,14 @@ object FastPathRouter {
         "ouvre ", "clique ", "entoure ", "surligne ", "cherche ", "mets ", "regle ", "ou est ",
     )
 
-    private val ordinalMap = mapOf(
+    internal val ordinalMap = mapOf(
         "first" to 0, "1st" to 0, "premier" to 0, "premiere" to 0,
         "second" to 1, "2nd" to 1, "deuxieme" to 1,
         "third" to 2, "3rd" to 2, "troisieme" to 2,
         "fourth" to 3, "4th" to 3, "quatrieme" to 3,
         "fifth" to 4, "5th" to 4, "cinquieme" to 4,
+        "sixth" to 5, "6th" to 5, "seventh" to 6, "7th" to 6,
+        "eighth" to 7, "8th" to 7, "ninth" to 8, "9th" to 8, "tenth" to 9, "10th" to 9,
     )
 
     fun route(
@@ -228,7 +230,7 @@ object FastPathRouter {
         return multiStepMarkers.any { norm.contains(it) }
     }
 
-    private fun stripPolitePrefix(cleaned: String): String =
+    internal fun stripPolitePrefix(cleaned: String): String =
         correction.replaceFirst(spokenLeadIn.replaceFirst(cleaned, ""), "")
 
     internal fun pointRequest(raw: String): PointRequest? {
@@ -320,10 +322,11 @@ object FastPathRouter {
             return AgentAction.SystemQuery(SystemQueryKind.BATTERY)
         }
 
-        val timePhrases = listOf(
-            "what time", "current time", "time is it", "quelle heure", "l'heure",
-        )
-        if (timePhrases.any { norm.contains(it) }) {
+        if (norm in setOf(
+            "what time", "current time", "time is it", "what time is it", "what time is it now",
+            "what time is it right now", "what is the current time", "what's the current time",
+            "tell me the time", "quelle heure", "l'heure", "quelle heure est il", "quelle heure il est",
+        )) {
             return AgentAction.SystemQuery(SystemQueryKind.TIME)
         }
 
@@ -345,7 +348,7 @@ object FastPathRouter {
             AgentAction.Navigate(NavigateTarget.BACK)
         "recents", "recent apps", "app switcher", "overview", "applications recentes" ->
             AgentAction.Navigate(NavigateTarget.RECENTS)
-        "notifications", "open notifications", "notification shade" ->
+        "notifications", "open notifications", "pull down notifications", "notification shade" ->
             AgentAction.Navigate(NavigateTarget.NOTIFICATIONS)
         "quick settings", "open quick settings", "control center" ->
             AgentAction.Navigate(NavigateTarget.QUICK_SETTINGS)
@@ -356,7 +359,7 @@ object FastPathRouter {
         moreRequest.containsMatchIn(norm) -> AgentAction.Scroll(ScrollDirection.DOWN, advanceList = !norm.startsWith("scroll down"))
         norm in setOf("page down", "down", "descends", "defiler vers le bas") ->
             AgentAction.Scroll(ScrollDirection.DOWN)
-        norm in setOf("page up", "up", "remonte", "monte", "defiler vers le haut") ->
+        norm in setOf("page up", "scroll back up", "up", "remonte", "monte", "defiler vers le haut") ->
             AgentAction.Scroll(ScrollDirection.UP)
         norm in setOf("next page", "page suivante", "droite") ->
             AgentAction.Scroll(ScrollDirection.RIGHT)
@@ -440,10 +443,16 @@ object FastPathRouter {
         }
         val candidates = when {
             nounTokens.isNotEmpty() && nounMatches.isNotEmpty() -> nounMatches
-            "photo" in nounTokens || nounTokens.size > 1 -> return null
-            else -> allClickable.filter { it.height() >= 120 }.ifEmpty { allClickable }
+            nounTokens.size > 1 || "photo" in nounTokens -> return null
+            else -> {
+                // A missing noun is only safe to infer from repeated content cards.
+                val cards = allClickable.filter { it.height() >= 120 && it.width() >= snapshot.screenWidth / 4 }
+                if (nounTokens.isEmpty()) cards.ifEmpty { allClickable }
+                else cards.filter { card -> cards.any { it.id != card.id && it.className == card.className &&
+                    it.width() == card.width() && it.height() == card.height() } }
+            }
         }
-        val chosen = candidates.getOrNull(ordIndex) ?: return null
+        val chosen = candidates.distinctBy { it.actionKey() }.getOrNull(ordIndex) ?: return null
         return AgentAction.TapNode(chosen.id, chosen.displayLabel())
     }
 
@@ -497,9 +506,7 @@ object FastPathRouter {
         }
 
         var best: ScoredApp? = null
-        for (app in apps) {
-            if (queries.any { it in app.normalizedNames }) return ScoredApp(app, 1.0)
-        }
+        exactApp(query, apps)?.let { return ScoredApp(it, 1.0) }
         for (app in apps) {
             val score = queries.maxOf { q -> app.normalizedNames.maxOf { similarity(q, it) } }
             if (best == null || score > best.score) {
@@ -507,6 +514,17 @@ object FastPathRouter {
             }
         }
         return best
+    }
+
+    internal fun exactApp(query: String, apps: List<AppEntry>): AppEntry? {
+        val name = normalize(query)
+        if (name.isBlank()) return null
+        val matches = apps.filter { name in it.normalizedNames }
+        if (matches.size < 2) return matches.singleOrNull()
+        val byLabel = matches.filter { normalize(it.label) == name }
+        // Some phones keep a bundled player alongside a user-installed copy.
+        val pool = byLabel.ifEmpty { matches }
+        return pool.singleOrNull() ?: pool.singleOrNull { !it.preinstalled }
     }
 
     fun resolveApp(query: String, apps: List<AppEntry>): AppEntry? =
