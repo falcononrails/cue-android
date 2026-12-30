@@ -14,15 +14,22 @@ The Models tab picks a [Gemma 4 E2B build](https://huggingface.co/litert-communi
 
 ## Install
 
+1. [Download the signed APK](https://github.com/falcononrails/skydive-pixel/releases/latest/download/Skydive-Pixel.apk) on your Pixel and open it to install.
+2. Open Skydive Pixel and grant microphone access. In **Settings > Accessibility**, turn on **Skydive Pixel** so it can read and tap controls. If Android blocks the switch, read [Google's guide to restricted settings](https://support.google.com/android/answer/12623953) before granting access.
+3. In **Models**, download **Parakeet** (488 MB) for speech in 25 languages. **Moonshine Tiny** (108 MB) is a smaller English-only option. If you skip both, Skydive tries Android's on-device recognizer.
+4. Tap the mic and say "Open Maps". To ask questions about the screen, download **Gemma 4 E2B** (2.5 to 3.5 GB) from **Models**.
+
+The GitHub release and local debug builds use different signing keys. Switching between them requires uninstalling the old build, which removes downloaded models.
+
+## Build from source
+
 On Windows, install a JDK and Android SDK 36 with Platform Tools. Enable USB debugging on your Pixel, plug it in and accept the prompt. From the repo root, run
 
 ```powershell
 .\scripts\deploy-pixel.ps1
 ```
 
-This builds the debug APK, installs it and grants microphone access. In **Settings > Accessibility > Installed apps**, turn on **Skydive Pixel**.
-
-Open **Models** and download **Parakeet** for speech. It understands English, French and 23 other languages. **Moonshine Tiny** is a smaller English-only option. If neither is installed, Skydive tries Android's on-device recognizer. Download **Gemma 4 E2B** if you want to ask questions about the screen.
+This builds the debug APK, installs it and grants microphone access. Turn on **Skydive Pixel** in **Settings > Accessibility**.
 
 You can also download the models on your computer and copy them over USB.
 
