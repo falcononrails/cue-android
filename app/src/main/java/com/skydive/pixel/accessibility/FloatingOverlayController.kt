@@ -6,32 +6,33 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
+import android.view.accessibility.AccessibilityNodeInfo
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
 import com.skydive.pixel.core.AgentStatus
 import com.skydive.pixel.core.AgentUiState
 import java.util.Locale
-import kotlin.math.abs
+import kotlin.math.hypot
 
-/**
- * Top-center Dynamic-Island-style floating pill matching Paolo's Z Fold demo and
- * Pixel Material You colors. Shows crisp live status + last action timing
- * (e.g. "Opened Photos" / "instant · 28 ms").
- */
+/** The pill and its answer move together. The drop target never intercepts touches. */
 class FloatingOverlayController(
     private val context: Context,
     private val windowManager: WindowManager,
     private val onMicTap: () -> Unit,
     private val onStopTap: () -> Unit,
+    private val onDismiss: () -> Unit,
     private val onDismissAnswer: () -> Unit = {},
 ) {
     private val handler = Handler(Looper.getMainLooper())
@@ -49,6 +50,8 @@ class FloatingOverlayController(
     private var progressBar: ProgressBar? = null
 
     private var isVisible = false
+    private var dropTarget: TextView? = null
+    private val targetPosition = IntArray(2)
 
     @SuppressLint("ClickableViewAccessibility")
     fun show() {
@@ -207,9 +210,25 @@ class FloatingOverlayController(
             var touchX = 0f
             var touchY = 0f
             var moved = false
+            val slop = ViewConfiguration.get(context).scaledTouchSlop
+            container.setOnClickListener { onMicTap() }
+            container.setAccessibilityDelegate(object : View.AccessibilityDelegate() {
+                override fun onInitializeAccessibilityNodeInfo(host: View, info: AccessibilityNodeInfo) {
+                    super.onInitializeAccessibilityNodeInfo(host, info)
+                    info.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_DISMISS)
+                }
+
+                override fun performAccessibilityAction(host: View, action: Int, args: Bundle?): Boolean {
+                    if (action != AccessibilityNodeInfo.ACTION_DISMISS) {
+                        return super.performAccessibilityAction(host, action, args)
+                    }
+                    onDismiss()
+                    return true
+                }
+            })
 
             container.setOnTouchListener { _, event ->
-                when (event.action) {
+                when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         startX = params.x
                         startY = params.y
@@ -221,19 +240,33 @@ class FloatingOverlayController(
                     MotionEvent.ACTION_MOVE -> {
                         val dx = event.rawX - touchX
                         val dy = event.rawY - touchY
-                        if (abs(dx) > dp(6) || abs(dy) > dp(6)) {
+                        if (!moved && hypot(dx, dy) > slop) {
                             moved = true
-                            params.x = startX + dx.toInt()
-                            params.y = (startY + dy.toInt()).coerceAtLeast(dp(6))
-                            try {
-                                windowManager.updateViewLayout(wrapper, params)
-                            } catch (_: Exception) {
-                            }
+                            showDropTarget()
+                        }
+                        if (moved) {
+                            val bounds = windowManager.currentWindowMetrics.bounds
+                            val limit = ((bounds.width() - wrapper.width) / 2).coerceAtLeast(0)
+                            params.x = (startX + dx.toInt()).coerceIn(-limit, limit)
+                            params.y = (startY + dy.toInt()).coerceIn(0, (bounds.height() - wrapper.height).coerceAtLeast(0))
+                            if (wrapper.isAttachedToWindow) windowManager.updateViewLayout(wrapper, params)
+                            updateDropTarget(event.rawX, event.rawY)
                         }
                         true
                     }
-                    MotionEvent.ACTION_UP -> {
-                        if (!moved) onMicTap()
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                        val released = event.actionMasked == MotionEvent.ACTION_UP
+                        val dismiss = released && moved && containsDrop(event.rawX, event.rawY)
+                        hideDropTarget()
+                        if (dismiss) {
+                            params.x = 0
+                            params.y = dp(10)
+                            if (wrapper.isAttachedToWindow) windowManager.updateViewLayout(wrapper, params)
+                            onDismiss()
+                        } else if (released && !moved) {
+                            container.performClick()
+                        }
+                        moved = false
                         true
                     }
                     else -> false
@@ -250,15 +283,75 @@ class FloatingOverlayController(
         }
     }
 
+    private fun showDropTarget() {
+        if (dropTarget != null) return
+        val target = TextView(context).apply {
+            text = "×"
+            contentDescription = "Dismiss Skydive"
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            setTextSize(TypedValue.COMPLEX_UNIT_DIP, 34f)
+            setTextColor(Color.WHITE)
+            background = circleBg(pillBgColor())
+            elevation = dp(8).toFloat()
+            scaleX = 0.6f
+            scaleY = 0.6f
+        }
+        val params = WindowManager.LayoutParams(
+            dp(64), dp(64), WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            y = dp(42)
+        }
+        try {
+            windowManager.addView(target, params)
+            dropTarget = target
+            target.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
+        } catch (_: WindowManager.BadTokenException) {
+            // The accessibility service has disconnected.
+        }
+    }
+
+    private fun containsDrop(x: Float, y: Float): Boolean {
+        val target = dropTarget ?: return false
+        if (!target.isLaidOut) return false
+        target.getLocationOnScreen(targetPosition)
+        val dx = x - targetPosition[0] - target.width * target.scaleX / 2f
+        val dy = y - targetPosition[1] - target.height * target.scaleY / 2f
+        return hypot(dx, dy) <= dp(52)
+    }
+
+    private fun updateDropTarget(x: Float, y: Float) {
+        val target = dropTarget ?: return
+        val over = containsDrop(x, y)
+        if (over == target.isSelected) return
+        target.isSelected = over
+        if (over) target.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+        target.background = circleBg(if (over) Color.rgb(204, 48, 45) else pillBgColor())
+        rootView?.alpha = if (over) 0.4f else 1f
+    }
+
+    private fun hideDropTarget() {
+        rootView?.alpha = 1f
+        val target = dropTarget ?: return
+        dropTarget = null
+        target.animate().cancel()
+        if (target.isAttachedToWindow) windowManager.removeView(target)
+    }
+
     fun hideTemporarily(hidden: Boolean) {
         handler.post {
+            if (hidden) hideDropTarget()
             rootView?.visibility = if (hidden) View.INVISIBLE else if (isVisible) View.VISIBLE else View.GONE
         }
     }
 
     fun setUserVisible(visible: Boolean) {
-        isVisible = visible
         handler.post {
+            isVisible = visible
+            if (!visible) hideDropTarget()
             if (visible && rootView == null) {
                 show()
             } else {
@@ -360,6 +453,7 @@ class FloatingOverlayController(
 
     fun remove() {
         handler.post {
+            hideDropTarget()
             rootView?.let {
                 try {
                     windowManager.removeView(it)

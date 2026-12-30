@@ -124,10 +124,49 @@ class FastPathRouterTest {
     }
 
     @Test
-    fun `show me the photos taps visible photos tab`() {
+    fun `show me points to a visible tab`() {
         val action = FastPathRouter.route("Show me the photos", restaurantSnapshot, apps)
-        assertTrue(action is AgentAction.TapNode)
-        assertEquals(4, (action as AgentAction.TapNode).nodeId)
+        assertEquals(AgentAction.HighlightNode(4, "Photos"), action)
+    }
+
+    @Test
+    fun `show me never launches installed apps even when the icon is missing`() {
+        val launcher = restaurantSnapshot.copy(packageName = "demo.launcher",
+            nodes = listOf(UiNode(9, contentDescription = "Chrome", clickable = true)))
+        val chrome = listOf(AppEntry("Chrome", "com.android.chrome"))
+        for (command in listOf("Show me Chrome", "Um, could you please show me the Chrome app?", "Underline Chrome")) {
+            assertEquals(AgentAction.HighlightNode(9, "Chrome"), FastPathRouter.route(command, launcher, chrome))
+            assertTrue(FastPathRouter.isHighlightCommand(command))
+            assertTrue(!FastPathRouter.isVisualQuestionCommand(command))
+            assertTrue(FastPathRouter.route(command, launcher.copy(nodes = emptyList()), chrome) is AgentAction.EscalateToVision)
+        }
+        assertTrue(FastPathRouter.route("Open Chrome", launcher, chrome) is AgentAction.LaunchApp)
+    }
+
+    @Test
+    fun `more results advances the current list even with speech fillers and punctuation`() {
+        for (command in listOf("Mm, can you scroll and show me more restaurants?", "Scroll show me more results",
+            "Show me more recipes", "Show more", "Could you scroll for more photos?", "Montre-moi la suite")) {
+            assertEquals(command, AgentAction.Scroll(ScrollDirection.DOWN, true),
+                FastPathRouter.route(command, { error("Unnecessary lookup") }, { error("Unexpected launch") }))
+            assertTrue(!FastPathRouter.isHighlightCommand(command))
+            assertTrue(!FastPathRouter.isVisualQuestionCommand(command))
+        }
+        assertEquals(AgentAction.Scroll(ScrollDirection.DOWN), FastPathRouter.route("Mm, can you scroll?", restaurantSnapshot))
+        assertEquals(AgentAction.Scroll(ScrollDirection.UP), FastPathRouter.route("Uh, please scroll up a little.", restaurantSnapshot))
+        assertTrue(FastPathRouter.route("What happens when I scroll?", restaurantSnapshot) is AgentAction.EscalateToVision)
+        assertEquals(AgentAction.TypeText("show me more", 1), FastPathRouter.route("type show me more", restaurantSnapshot))
+    }
+
+    @Test
+    fun `a large horizontal carousel takes priority over a scrolling page but a toolbar does not`() {
+        val page = UiNode(1, packageName = "shop", scrollable = true, boundsRight = 1080, boundsBottom = 2400)
+        val row = page.copy(id = 2, horizontalScroll = true, boundsTop = 500, boundsBottom = 1400)
+        val bar = row.copy(id = 3, boundsTop = 50, boundsBottom = 160)
+        val screen = UiSnapshot("shop", 1080, 2400, listOf(page, row, bar))
+        assertEquals(row, screen.moreResultsTarget())
+        assertEquals(page, screen.copy(nodes = listOf(page, bar)).moreResultsTarget())
+        assertEquals(null, screen.copy(nodes = listOf(bar)).moreResultsTarget())
     }
 
     @Test

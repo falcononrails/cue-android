@@ -733,7 +733,7 @@ private fun SettingsTab(
                 count = 1,
                 icon = Icons.Rounded.Layers,
                 title = "Floating pill",
-                subtitle = "Show the mic over other apps",
+                subtitle = "Show the pill and side mic over other apps",
                 checked = uiState.overlayVisible,
                 onCheckedChange = onToggleOverlay,
             )

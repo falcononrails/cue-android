@@ -40,6 +40,12 @@ class PixelBenchmark {
         val apps = (1..200).map {
             AppEntry(if (it == 184) "Weather" else "Application $it", "pkg$it", listOf("label $it", "short $it"))
         }
+        val launcher = screen.copy(packageName = "demo.launcher",
+            nodes = listOf(UiNode(1, contentDescription = "Chrome", clickable = true)))
+        val chrome = listOf(AppEntry("Chrome", "com.android.chrome"))
+        check(FastPathRouter.route("Show me Chrome", launcher, chrome) is AgentAction.HighlightNode)
+        check(FastPathRouter.route("Open Chrome", launcher, chrome) is AgentAction.LaunchApp)
+        check(FastPathRouter.route("Mm, can you scroll and show me more restaurants?", screen) is AgentAction.Scroll)
         for (command in listOf("What time is it?", "Circle the network setting", "Open Weather app", "Tap network")) {
             val times = LongArray(240)
             for (i in -80 until times.size) {

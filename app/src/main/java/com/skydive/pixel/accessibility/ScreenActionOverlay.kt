@@ -71,7 +71,7 @@ class ScreenActionOverlay(
             val (fromX, fromY) = view.lastCursorPosition()
             view.setEffect(Effect.Circle(fromX, fromY, x, y, bounds))
             view.updateCursorPosition(x, y)
-            startAnim(view, durationMs = 2400L)
+            startAnim(view, durationMs = 3200L)
         }
     }
 
@@ -199,7 +199,7 @@ class ScreenActionOverlay(
         }
         private val circleHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             style = Paint.Style.STROKE
-            strokeWidth = dp(11f)
+            strokeWidth = dp(7.5f)
             strokeCap = Paint.Cap.ROUND
         }
         private val trailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -257,7 +257,7 @@ class ScreenActionOverlay(
                 is Effect.Circle -> {
                     val glideEnd = 0.15f
                     val drawEnd = 0.40f
-                    val holdEnd = 0.82f
+                    val holdEnd = 0.93f
                     if (progress <= glideEnd) {
                         val t = (progress / glideEnd).coerceIn(0f, 1f)
                         val eased = 1f - (1f - t) * (1f - t)
@@ -290,8 +290,11 @@ class ScreenActionOverlay(
                         } else {
                             oval.set(e.x - minRadius, e.y - minRadius, e.x + minRadius, e.y + minRadius)
                         }
+                        // Keep the full stroke visible around edge-to-edge rows and on white screens.
+                        val inset = circleHaloPaint.strokeWidth / 2f
+                        oval.intersect(inset, inset, width - inset, height - inset)
                         val sweepAngle = 360f * sweepFraction
-                        circleHaloPaint.color = withAlpha(accentColor, (alphaScale * 76).toInt())
+                        circleHaloPaint.color = withAlpha(Color.BLACK, (alphaScale * 172).toInt())
                         circlePaint.color = withAlpha(accentColor, (alphaScale * 245).toInt())
                         canvas.drawArc(oval, -90f, sweepAngle, false, circleHaloPaint)
                         canvas.drawArc(oval, -90f, sweepAngle, false, circlePaint)

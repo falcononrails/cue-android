@@ -81,6 +81,7 @@ object AccessibilityTreeExtractor {
                                     clickable = isClickable,
                                     editable = isEditable,
                                     scrollable = isScrollable,
+                                    horizontalScroll = isScrollable && scrollsHorizontally(node),
                                     checked = if (Build.VERSION.SDK_INT >= 36) {
                                         node.checked == AccessibilityNodeInfo.CHECKED_STATE_TRUE
                                     } else {
@@ -121,6 +122,16 @@ object AccessibilityTreeExtractor {
             nodes = collected,
             windowId = root.windowId,
         )
+    }
+
+    private fun scrollsHorizontally(node: AccessibilityNodeInfo): Boolean {
+        if (node.className?.toString() == "android.widget.HorizontalScrollView") return true
+        val collection = node.collectionInfo
+        if (collection != null && collection.rowCount == 1 && collection.columnCount > 1) return true
+        return node.actionList.any {
+            it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_RIGHT.id ||
+                it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_SCROLL_LEFT.id
+        }
     }
 
     /** Follow the captured child indices, then verify the live control before touching it. */

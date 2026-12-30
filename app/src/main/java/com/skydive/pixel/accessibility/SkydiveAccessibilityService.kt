@@ -11,6 +11,7 @@ import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import com.skydive.pixel.agent.AgentOrchestrator
+import com.skydive.pixel.core.AgentAction
 import com.skydive.pixel.core.AgentUiState
 import com.skydive.pixel.core.NavigateTarget
 import com.skydive.pixel.core.ScrollDirection
@@ -49,6 +50,12 @@ class SkydiveAccessibilityService : AccessibilityService() {
             windowManager = wm,
             onMicTap = { orchestrator.toggleVoiceCapture() },
             onStopTap = { orchestrator.stopNow("Stopped") },
+            onDismiss = {
+                orchestrator.stopNow()
+                orchestrator.clearAnswer()
+                orchestrator.setOverlayVisible(false)
+                actionOverlay?.clearImmediately()
+            },
             onDismissAnswer = { orchestrator.clearAnswer() },
         ).also {
             if (initialState.overlayVisible) {
@@ -291,13 +298,31 @@ class SkydiveAccessibilityService : AccessibilityService() {
         return false
     }
 
-    suspend fun executeScroll(direction: ScrollDirection): Boolean {
-        val (w, h) = screenSize()
-        val (sx, sy, ex, ey) = when (direction) {
+    suspend fun executeScroll(action: AgentAction.Scroll): Boolean {
+        val screen = if (action.advanceList) captureUiSnapshot() else null
+        val list = screen?.moreResultsTarget()
+        val (width, height) = screenSize()
+        val w = list?.width() ?: width
+        val h = list?.height() ?: height
+        val direction = if (list?.horizontalScroll == true) ScrollDirection.RIGHT else action.direction
+        val (x1, y1, x2, y2) = when (direction) {
             ScrollDirection.DOWN -> listOf(w * 0.5f, h * 0.75f, w * 0.5f, h * 0.25f)
             ScrollDirection.UP -> listOf(w * 0.5f, h * 0.28f, w * 0.5f, h * 0.78f)
             ScrollDirection.RIGHT -> listOf(w * 0.82f, h * 0.5f, w * 0.18f, h * 0.5f)
             ScrollDirection.LEFT -> listOf(w * 0.18f, h * 0.5f, w * 0.82f, h * 0.5f)
+        }
+        val sx = x1 + (list?.boundsLeft ?: 0)
+        val sy = y1 + (list?.boundsTop ?: 0)
+        val ex = x2 + (list?.boundsLeft ?: 0)
+        val ey = y2 + (list?.boundsTop ?: 0)
+        currentCoroutineContext().ensureActive()
+        if (list != null) {
+            val live = AccessibilityTreeExtractor.findMatchingLiveNode(rootInActiveWindow, list, screen)
+                ?: return false
+            if (live.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) {
+                actionOverlay?.showSwipe(sx, sy, ex, ey)
+                return true
+            }
         }
         actionOverlay?.showSwipe(sx, sy, ex, ey)
         val path = Path().apply {

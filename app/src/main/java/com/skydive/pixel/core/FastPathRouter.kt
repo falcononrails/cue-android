@@ -29,12 +29,13 @@ object FastPathRouter {
         "moins cher", "prix", "calor", "photo", "image", "picture", "color", "colour",
     )
 
-    private val politePrefixes = listOf(
-        "can you please ", "could you please ", "would you please ",
-        "can you ", "could you ", "would you ", "please ",
-        "peux-tu ", "peux tu ", "est-ce que tu peux ",
-        "s'il te plait ", "s il te plait ",
+    // Strip fillers only at the start. Preserve text dictated after "type" or "search".
+    private val spokenLeadIn = Regex(
+        """^(?:(?:m{2,}|h+m+|u+h+|u+m+|euh+|hey|please|(?:can|could|would) you|peux[- ]tu|est-ce que tu peux|s[' ]il te pla[iî]t)[\s,.:!?…-]+)+""",
+        RegexOption.IGNORE_CASE,
     )
+    private val moreRequest = Regex("""^(?:show (?:me )?more|(?:scroll|swipe)(?: down)?(?: and)? (?:show (?:me )?|for |to see )?more|montre[- ]moi (?:la suite|plus))(?: |$)""")
+    private val scrollRequest = Regex("""^(scroll|swipe)(?: (up|down|left|right))?(?: please| a bit| a little)?$""")
 
     private val actionStarters = listOf(
         "open ", "show ", "tap ", "click ", "press ", "select ",
@@ -46,6 +47,8 @@ object FastPathRouter {
     )
 
     private val highlightPrefixes = listOf(
+        "show me where the ", "show me where ", "show me the ", "show me ", "show the ", "show ",
+        "underline the ", "underline ", "montre moi le ", "montre moi la ", "montre moi ",
         "draw a circle around the ", "draw a circle around ",
         "circle around the ", "circle around ", "circle the ", "circle ",
         "highlight the ", "highlight ",
@@ -92,7 +95,8 @@ object FastPathRouter {
             return AgentAction.Stop
         }
 
-        // 2. Circle / highlight without tapping
+        // "Show more" advances a list. "Show me X" only points, even if X is an installed app.
+        matchScroll(norm)?.let { return it }
         extractPrefixedTarget(core, highlightPrefixes)?.let { return matchHighlight(it, snapshot) }
 
         // 3. Alarm / timer intents (deterministic Clock intent, never guess icons)
@@ -109,19 +113,16 @@ object FastPathRouter {
         // 6. System navigation
         matchNavigation(norm)?.let { return it }
 
-        // 7. Scroll / swipe
-        matchScroll(norm)?.let { return it }
-
         // 8. Type / search
         if (typePrefixes.any { norm.startsWith(it) }) {
             matchTypeOrSearch(core, norm, snapshot)?.let { return it }
         }
 
-        // 9. "open X" / "show me X" / "launch X" / "start X" / "ouvre X"
+        // Opening and pointing have distinct permissions.
         val openTarget = extractPrefixedTarget(
             cleaned = core,
             prefixes = listOf(
-                "open the ", "open ", "show me the ", "show me ", "show the ", "show ",
+                "open the ", "open ",
                 "launch ", "start ", "go to ", "ouvre le ", "ouvre la ", "ouvre les ", "ouvre l'", "ouvre ",
             ),
         )
@@ -232,18 +233,15 @@ object FastPathRouter {
         return multiStepMarkers.any { norm.contains(it) }
     }
 
-    private fun stripPolitePrefix(cleaned: String): String {
-        val lower = cleaned.lowercase(Locale.ROOT)
-        for (prefix in politePrefixes) {
-            if (lower.startsWith(prefix)) {
-                return cleaned.drop(prefix.length)
-            }
-        }
-        return cleaned
+    private fun stripPolitePrefix(cleaned: String): String = spokenLeadIn.replaceFirst(cleaned, "")
+
+    fun highlightTarget(raw: String): String? {
+        val core = stripPolitePrefix(raw.trim().trimEnd('.', '!', ',', '?'))
+        if (moreRequest.containsMatchIn(normalize(core))) return null
+        return extractPrefixedTarget(core, highlightPrefixes)
     }
 
-    fun isHighlightCommand(raw: String): Boolean =
-        extractPrefixedTarget(stripPolitePrefix(raw.trim()), highlightPrefixes) != null
+    fun isHighlightCommand(raw: String): Boolean = highlightTarget(raw) != null
 
     private fun matchHighlight(target: String, snapshot: UiSnapshot): AgentAction {
         val targetLower = target.lowercase(Locale.ROOT)
@@ -312,6 +310,7 @@ object FastPathRouter {
     }
 
     private fun isVisualQuestion(rawOriginal: String, core: String, norm: String): Boolean {
+        if (highlightPrefixes.any { norm.startsWith(it) } || matchScroll(norm) != null) return false
         if (actionStarters.any { norm.startsWith(it) }) return false
         if (rawOriginal.contains('?') || core.contains('?')) return true
         if (visionQuestionPrefixes.any { norm.startsWith(it) }) return true
@@ -366,23 +365,33 @@ object FastPathRouter {
             AgentAction.Navigate(NavigateTarget.BACK)
         "recents", "recent apps", "app switcher", "overview", "applications recentes" ->
             AgentAction.Navigate(NavigateTarget.RECENTS)
-        "notifications", "open notifications", "show notifications", "notification shade" ->
+        "notifications", "open notifications", "notification shade" ->
             AgentAction.Navigate(NavigateTarget.NOTIFICATIONS)
         "quick settings", "open quick settings", "control center" ->
             AgentAction.Navigate(NavigateTarget.QUICK_SETTINGS)
         else -> null
     }
 
-    private fun matchScroll(norm: String): AgentAction? = when {
-        norm in setOf("scroll down", "page down", "down", "descends", "defiler vers le bas") ->
+    private fun matchScroll(norm: String): AgentAction.Scroll? = when {
+        moreRequest.containsMatchIn(norm) -> AgentAction.Scroll(ScrollDirection.DOWN, advanceList = !norm.startsWith("scroll down"))
+        norm in setOf("page down", "down", "descends", "defiler vers le bas") ->
             AgentAction.Scroll(ScrollDirection.DOWN)
-        norm in setOf("scroll up", "page up", "up", "remonte", "monte", "defiler vers le haut") ->
+        norm in setOf("page up", "up", "remonte", "monte", "defiler vers le haut") ->
             AgentAction.Scroll(ScrollDirection.UP)
-        norm in setOf("scroll right", "swipe left", "next page", "page suivante", "droite") ->
+        norm in setOf("next page", "page suivante", "droite") ->
             AgentAction.Scroll(ScrollDirection.RIGHT)
-        norm in setOf("scroll left", "swipe right", "previous page", "page precedente", "gauche") ->
+        norm in setOf("previous page", "page precedente", "gauche") ->
             AgentAction.Scroll(ScrollDirection.LEFT)
-        else -> null
+        else -> scrollRequest.matchEntire(norm)?.let {
+            val direction = when (it.groupValues[2]) {
+                "left" -> if (it.groupValues[1] == "swipe") ScrollDirection.RIGHT else ScrollDirection.LEFT
+                "right" -> if (it.groupValues[1] == "swipe") ScrollDirection.LEFT else ScrollDirection.RIGHT
+                "up" -> if (it.groupValues[1] == "swipe") ScrollDirection.DOWN else ScrollDirection.UP
+                "down" -> if (it.groupValues[1] == "swipe") ScrollDirection.UP else ScrollDirection.DOWN
+                else -> ScrollDirection.DOWN
+            }
+            AgentAction.Scroll(direction)
+        }
     }
 
     private fun matchTypeOrSearch(raw: String, norm: String, snapshot: UiSnapshot): AgentAction? {

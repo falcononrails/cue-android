@@ -386,8 +386,9 @@ class AgentOrchestrator private constructor(private val context: Context) {
             return
         }
 
-        val visualQa = FastPathRouter.isVisualQuestionCommand(goal)
-        val highlightOnly = FastPathRouter.isHighlightCommand(goal)
+        val target = FastPathRouter.highlightTarget(goal)
+        val highlightOnly = target != null
+        val visualQa = !highlightOnly && FastPathRouter.isVisualQuestionCommand(goal)
         val multiStep = !visualQa && !highlightOnly && FastPathRouter.isMultiStepGoal(goal)
         val firstScreen = initialScreen ?: service.captureUiSnapshot()
         if (!highlightOnly && !multiStep && (visualQa || FastPathRouter.isUnresolvedPhrase(goal)) &&
@@ -433,7 +434,7 @@ class AgentOrchestrator private constructor(private val context: Context) {
             val uiSummary = if (visualQa) "" else snapshot.toCompactPromptString(maxNodes = 35)
             val result = visionEngine.analyzeScreenAndDecide(
                 spec = vlmSpec,
-                goal = goal,
+                goal = if (target != null) "Circle the visible $target. If absent, answer that it isn't visible. Never open or tap it." else goal,
                 screenshotJpeg = jpegBytes,
                 uiTreeSummary = uiSummary,
                 stepHistory = stepHistory,
@@ -641,7 +642,7 @@ class AgentOrchestrator private constructor(private val context: Context) {
             is AgentAction.LaunchApp -> appIndex.launch(action.packageName, service ?: context)
 
             is AgentAction.Navigate -> service?.executeGlobalNavigation(action.target) == true
-            is AgentAction.Scroll -> service?.executeScroll(action.direction) == true
+            is AgentAction.Scroll -> service?.executeScroll(action) == true
             is AgentAction.TapNode -> service?.executeTapNode(action.nodeId, snapshot) == true
             is AgentAction.TapCoordinate -> service?.executeTapNormalized(action.normX, action.normY, snapshot) == true
             is AgentAction.HighlightNode -> service?.showHighlightNode(action.nodeId, snapshot) == true
@@ -751,7 +752,7 @@ class AgentOrchestrator private constructor(private val context: Context) {
             if (action.seconds != null) "Timer ${action.seconds}s" else "Opened timer"
         }
         is AgentAction.TypeText -> if (action.submit) "Submitted text" else "Typed text"
-        is AgentAction.Scroll -> "Scrolled ${action.direction.name.lowercase()}"
+        is AgentAction.Scroll -> if (action.advanceList) "Scrolled for more" else "Scrolled ${action.direction.name.lowercase()}"
         is AgentAction.Navigate -> "Went ${action.target.name.lowercase()}"
         is AgentAction.LaunchApp -> "Opened ${action.appName}"
         is AgentAction.SystemQuery -> when (action.kind) {

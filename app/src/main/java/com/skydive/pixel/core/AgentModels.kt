@@ -15,6 +15,7 @@ data class UiNode(
     val clickable: Boolean = false,
     val editable: Boolean = false,
     val scrollable: Boolean = false,
+    val horizontalScroll: Boolean = false,
     val checked: Boolean = false,
     val enabled: Boolean = true,
     val path: List<Int> = emptyList(),
@@ -66,6 +67,15 @@ data class UiSnapshot(
 ) {
     fun findNodeById(id: Int): UiNode? = nodes.firstOrNull { it.id == id }
 
+    /** Prefer a row of cards over the page around it. Skip narrow toolbars and small chip strips. */
+    fun moreResultsTarget(): UiNode? {
+        val lists = nodes.filter {
+            it.enabled && it.scrollable && it.packageName == packageName &&
+                it.width() >= screenWidth / 3 && it.height() >= screenHeight / 6
+        }
+        return lists.maxWithOrNull(compareBy<UiNode> { it.horizontalScroll }.thenBy { it.width() * it.height() })
+    }
+
     fun toCompactPromptString(maxNodes: Int = 35): String {
         if (nodes.isEmpty()) return "(empty)"
         val prioritized = nodes
@@ -110,7 +120,7 @@ sealed class AgentAction {
     data class TapNode(val nodeId: Int, val label: String = "") : AgentAction()
     data class TapCoordinate(val normX: Int, val normY: Int, val reason: String = "") : AgentAction()
     data class TypeText(val text: String, val nodeId: Int? = null, val submit: Boolean = false) : AgentAction()
-    data class Scroll(val direction: ScrollDirection) : AgentAction()
+    data class Scroll(val direction: ScrollDirection, val advanceList: Boolean = false) : AgentAction()
     data class Navigate(val target: NavigateTarget) : AgentAction()
     data class LaunchApp(val appName: String, val packageName: String = "") : AgentAction()
     data class HighlightNode(val nodeId: Int, val label: String = "") : AgentAction()
