@@ -1,23 +1,30 @@
-# Skydive Pixel
+# Skydive for Android
 
-Tap the mic once and say "Open Maps". Once Maps opens, say "Search for ramen". You can keep talking until you say "stop" or tap the stop button.
+Tap the mic and say "Open Maps", then "Search for ramen". Skydive keeps listening until you say "stop" or tap Stop. Speech recognition and screen reading run on your phone.
 
-Skydive runs on the phone. It uses Android's accessibility service to read labels and tap controls. If you ask "Where's the menu?", it circles the button. If you ask "Which dish is the cheapest?", it takes a screenshot and asks Gemma. Answers appear on screen.
+Inspired by [Paolo Rosson's demo on a Galaxy Z Fold](https://x.com/redp314/status/2133232180314669119) and [OpenAI's Skydive](https://openai.com/index/meet-skydive/). This is an independent Android project.
 
-Inspired by Paolo Rosson's Skydive demo.
+## What's on main
 
-On `main`, try asking "Nearby restaurants?" in a map app. If the app exposes a search control, Skydive can look up "restaurants" and leave the results on screen. "How many minutes are left?" reads the screen instead. This is in development for 1.1.0.
+These changes are in development for 1.1.0. The signed 1.0.0 download still uses the name Skydive Pixel.
 
-## Which Pixels work?
+- "Show me Chrome" circles the icon if it's visible. "Open Chrome" launches the app.
+- "Scroll and show me more" advances a row of cards or a list when the app exposes one to Android. You can also say "scroll down" or "swipe left".
+- "Nearby restaurants?" can search the current app. "How many minutes are left?" reads the screen. Both use Gemma.
+- Drag the floating pill onto the × to stop listening and hide both the pill and the side mic. Turn **Settings > Floating pill** back on in Skydive to bring them back.
 
-The app targets Tensor Pixels running Android 12 or later. You can try it without downloading a vision model. Opening apps, scrolling, tapping named buttons and checking the battery all work without Gemma.
+## Which phones work?
 
-The Models tab picks a [Gemma 4 E2B build](https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/tree/main) for your chip. Tensor G5 and G6 each have their own NPU build. Other chips use the portable build, which can take longer to answer. The same APK works with all three files. So far, device testing has been on Tensor G6.
+Skydive targets 64-bit ARM phones and tablets running Android 12 or later. Opening apps, scrolling and pointing to named controls work without a vision model.
+
+The Models tab picks a [Gemma 4 E2B file](https://huggingface.co/litert-community/gemma-4-E2B-it-litert-lm/tree/main) for your chip. Tensor G5 and G6 each have a dedicated NPU build. Other devices, including Snapdragon phones, use the portable file. On first load, the development build times the CPU and GPU on generated images and remembers the choice. This can take a while. It favors the CPU if the GPU fails or the timings are close.
+
+Device testing so far has been on Tensor G6. If you try another phone, [report how it went](https://github.com/falcononrails/skydive-pixel/issues/new) with your phone model, Android version and the backend shown in Activity.
 
 ## Install
 
-1. [Download the signed APK](https://github.com/falcononrails/skydive-pixel/releases/latest/download/Skydive-Pixel.apk) on your Pixel and open it to install.
-2. Open Skydive Pixel and grant microphone access. In **Settings > Accessibility**, turn on **Skydive Pixel** so it can read and tap controls. If Android blocks the switch, read [Google's guide to restricted settings](https://support.google.com/android/answer/12623953) before granting access.
+1. [Download the signed APK](https://github.com/falcononrails/skydive-pixel/releases/latest/download/Skydive-Pixel.apk) on your device and open it to install.
+2. Grant microphone access. In Android's **Settings > Accessibility**, turn on **Skydive Pixel** so it can read and tap controls. If Android blocks the switch, read [Google's guide to restricted settings](https://support.google.com/android/answer/12623953) before granting access.
 3. In **Models**, download **Parakeet** (488 MB) for speech in 25 languages. **Moonshine Tiny** (108 MB) is a smaller English-only option. If you skip both, Skydive tries Android's on-device recognizer.
 4. Tap the mic and say "Open Maps". To ask questions about the screen, download **Gemma 4 E2B** (2.5 to 3.5 GB) from **Models**.
 
@@ -25,13 +32,13 @@ The GitHub release and local debug builds use different signing keys. Switching 
 
 ## Build from source
 
-On Windows, install a JDK and Android SDK 36 with Platform Tools. Enable USB debugging on your Pixel, plug it in and accept the prompt. From the repo root, run
+Install a JDK and Android SDK 36 with Platform Tools. Enable USB debugging on the device, plug it in and accept the prompt. On Windows, run
 
 ```powershell
-.\scripts\deploy-pixel.ps1
+.\scripts\deploy-android.ps1
 ```
 
-This builds the debug APK, installs it and grants microphone access. Turn on **Skydive Pixel** in **Settings > Accessibility**.
+This builds the debug APK, installs it and grants microphone access. On Linux or macOS, use `./gradlew installDebug` and grant microphone access in the app. Turn on **Skydive** in **Settings > Accessibility**.
 
 You can also download the models on your computer and copy them over USB.
 
@@ -56,7 +63,7 @@ Skydive checks app names and button labels for payment actions. It pauses for 2.
 To time the models on a connected phone, install the default speech and vision models first, then run
 
 ```powershell
-.\scripts\benchmark-pixel.ps1
+.\scripts\benchmark-android.ps1
 ```
 
 The benchmark uses a generated settings screen and the English and French recordings included with Parakeet. It checks whether Gemma can tell a lookup from a question about the current screen. It doesn't record the mic or tap anything. Vision timings include scaling, JPEG encoding and inference. They exclude screen capture and speech recognition.

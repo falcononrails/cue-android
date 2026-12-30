@@ -20,5 +20,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "skydive-pixel"
+rootProject.name = "skydive-android"
 include(":app")

@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">Skydive Pixel</string>
-    <string name="accessibility_service_label">Skydive Pixel</string>
+    <string name="app_name">Skydive</string>
+    <string name="accessibility_service_label">Skydive</string>
     <string name="accessibility_service_description">Skydive reads the screen so you can tap buttons, scroll and type by voice. It can take a screenshot to answer a question or find a control. Speech and screenshots stay on this device.</string>
     <string name="tile_label">Skydive</string>
 </resources>

@@ -17,6 +17,7 @@ import com.google.ai.edge.litertlm.SamplerConfig
 import com.google.ai.edge.litertlm.ThinkingConfig
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -39,6 +40,7 @@ data class VisionInferenceResult(
 class LiteRtVisionEngine(private val context: Context) {
 
     private val engineMutex = Mutex()
+    private val portable by lazy { PortableBackends(context) }
     private var engine: Engine? = null
     private var uiTemplate: Conversation? = null
     private var qaTemplate: Conversation? = null
@@ -70,26 +72,12 @@ class LiteRtVisionEngine(private val context: Context) {
         ExperimentalFlags.visualTokenBudget = IMAGE_TOKENS
         ExperimentalFlags.enableNeonForNpuGreedySampling = true
 
-        val candidates = buildBackendCandidates(spec)
+        val candidates = buildBackendCandidates(spec, file)
         var lastError: Throwable? = null
         for ((label, mainBackend, visionBackend) in candidates) {
             try {
                 val t0 = SystemClock.elapsedRealtime()
-                val config = EngineConfig(
-                    modelPath = file.absolutePath,
-                    backend = mainBackend,
-                    visionBackend = visionBackend,
-                    maxNumTokens = 4096,
-                    maxNumImages = 1,
-                    cacheDir = File(context.cacheDir, "litertlm").apply { mkdirs() }.absolutePath,
-                )
-                val newEngine = Engine(config)
-                try {
-                    newEngine.initialize()
-                } catch (failure: Throwable) {
-                    runCatching { newEngine.close() }
-                    throw failure
-                }
+                val newEngine = openEngine(file, mainBackend, visionBackend)
                 engine = newEngine
                 loadedModelPath = file.absolutePath
                 activeBackendLabel = label
@@ -104,12 +92,32 @@ class LiteRtVisionEngine(private val context: Context) {
                 )
                 return Result.success(label)
             } catch (t: Throwable) {
+                if (label == PortableBackends.GPU) portable.useCpu(spec)
+                releaseLocked()
                 Log.w("SkydivePixel", "Backend $label failed: ${t.javaClass.simpleName}")
                 lastError = t
             }
         }
         activeBackendLabel = "Load failed"
         return Result.failure(lastError ?: IllegalStateException("Failed to initialize LiteRT-LM engine"))
+    }
+
+    private fun openEngine(file: File, main: Backend, vision: Backend): Engine {
+        val candidate = Engine(EngineConfig(
+            modelPath = file.absolutePath,
+            backend = main,
+            visionBackend = vision,
+            maxNumTokens = 4096,
+            maxNumImages = 1,
+            cacheDir = File(context.cacheDir, "litertlm").apply { mkdirs() }.absolutePath,
+        ))
+        try {
+            candidate.initialize()
+            return candidate
+        } catch (failure: Throwable) {
+            runCatching { candidate.close() }
+            throw failure
+        }
     }
 
     private fun tryWarmTemplate(eng: Engine, systemPrompt: String, maxOut: Int): Conversation? =
@@ -170,65 +178,83 @@ class LiteRtVisionEngine(private val context: Context) {
             if (loaded.isFailure) {
                 return@withLock Result.failure(loaded.exceptionOrNull()!!)
             }
-            val eng = engine ?: return@withLock Result.failure(IllegalStateException("Engine not initialized"))
+            val result = inferLoaded(prompt, screenshotJpeg, isVisualQa)
+            ensureActive()
+            if (result.isSuccess || activeBackendLabel != PortableBackends.GPU) return@withLock result
 
-            val t0 = SystemClock.elapsedRealtime()
-            var conversation: Conversation? = null
-            var clonedFromWarm = false
-            try {
-                val template = if (isVisualQa) qaTemplate else uiTemplate
-                conversation = if (template != null && template.isAlive) {
-                    try {
-                        template.clone().also { clonedFromWarm = true }
-                    } catch (_: Throwable) {
-                        null
-                    }
-                } else {
+            // Retry inference once before an action is parsed or dispatched.
+            portable.useCpu(spec)
+            releaseLocked()
+            val fallback = ensureLoadedLocked(spec)
+            if (fallback.isFailure) return@withLock Result.failure(fallback.exceptionOrNull()!!)
+            inferLoaded(prompt, screenshotJpeg, isVisualQa)
+        }
+    }
+
+    @OptIn(ExperimentalApi::class)
+    private suspend fun inferLoaded(
+        prompt: String,
+        screenshotJpeg: ByteArray?,
+        isVisualQa: Boolean,
+    ): Result<VisionInferenceResult> {
+        val eng = engine ?: return Result.failure(IllegalStateException("Engine not initialized"))
+
+        val t0 = SystemClock.elapsedRealtime()
+        var conversation: Conversation? = null
+        var clonedFromWarm = false
+        return try {
+            val template = if (isVisualQa) qaTemplate else uiTemplate
+            conversation = if (template != null && template.isAlive) {
+                try {
+                    template.clone().also { clonedFromWarm = true }
+                } catch (_: Throwable) {
                     null
                 }
-                if (conversation == null) {
-                    val config = ConversationConfig(
-                        systemInstruction = Contents.of(if (isVisualQa) QA_SYSTEM_PROMPT else SYSTEM_PROMPT),
-                        samplerConfig = SamplerConfig(topK = 1, topP = 1.0, temperature = 0.0),
-                        maxOutputToken = if (isVisualQa) 192 else 96,
-                        thinkingConfig = ThinkingConfig(enableThinking = false),
-                    )
-                    conversation = eng.createConversation(config)
-                }
-                activeConversation.set(conversation)
+            } else {
+                null
+            }
+            if (conversation == null) {
+                val config = ConversationConfig(
+                    systemInstruction = Contents.of(if (isVisualQa) QA_SYSTEM_PROMPT else SYSTEM_PROMPT),
+                    samplerConfig = SamplerConfig(topK = 1, topP = 1.0, temperature = 0.0),
+                    maxOutputToken = if (isVisualQa) 192 else 96,
+                    thinkingConfig = ThinkingConfig(enableThinking = false),
+                )
+                conversation = eng.createConversation(config)
+            }
+            activeConversation.set(conversation)
 
-                val message = Message.user(
-                    if (screenshotJpeg == null) Contents.of(prompt) else Contents.of(
-                        Content.ImageBytes(screenshotJpeg),
-                        Content.Text(prompt),
-                    ),
-                )
-                ensureActive()
-                val response = conversation.sendMessage(message)
-                ensureActive()
-                val rawText = response.toString()
-                val latencyMs = SystemClock.elapsedRealtime() - t0
-                Log.i(
-                    "SkydivePixel",
-                    "Vision($activeBackendLabel) warm=$clonedFromWarm budget=$IMAGE_TOKENS qa=$isVisualQa latency=${latencyMs}ms",
-                )
-                Result.success(
-                    VisionInferenceResult(
-                        rawText = rawText,
-                        latencyMs = latencyMs,
-                        backendLabel = activeBackendLabel,
-                    ),
-                )
-            } catch (ce: CancellationException) {
-                throw ce
-            } catch (t: Throwable) {
-                Result.failure(t)
-            } finally {
-                activeConversation.compareAndSet(conversation, null)
-                try {
-                    conversation?.close()
-                } catch (_: Exception) {
-                }
+            val message = Message.user(
+                if (screenshotJpeg == null) Contents.of(prompt) else Contents.of(
+                    Content.ImageBytes(screenshotJpeg),
+                    Content.Text(prompt),
+                ),
+            )
+            currentCoroutineContext().ensureActive()
+            val response = conversation.sendMessage(message)
+            currentCoroutineContext().ensureActive()
+            val rawText = response.toString()
+            val latencyMs = SystemClock.elapsedRealtime() - t0
+            Log.i(
+                "SkydivePixel",
+                "Vision($activeBackendLabel) warm=$clonedFromWarm budget=$IMAGE_TOKENS qa=$isVisualQa latency=${latencyMs}ms",
+            )
+            Result.success(
+                VisionInferenceResult(
+                    rawText = rawText,
+                    latencyMs = latencyMs,
+                    backendLabel = activeBackendLabel,
+                ),
+            )
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            Result.failure(t)
+        } finally {
+            activeConversation.compareAndSet(conversation, null)
+            try {
+                conversation?.close()
+            } catch (_: Exception) {
             }
         }
     }
@@ -267,7 +293,7 @@ class LiteRtVisionEngine(private val context: Context) {
         activeBackendLabel = "Not loaded"
     }
 
-    private fun buildBackendCandidates(spec: ModelSpec): List<Triple<String, Backend, Backend>> {
+    private fun buildBackendCandidates(spec: ModelSpec, file: File): List<Triple<String, Backend, Backend>> {
         val nativeLibDir = context.applicationInfo.nativeLibraryDir
         return if (spec.tensor != null) {
             listOf(
@@ -275,10 +301,13 @@ class LiteRtVisionEngine(private val context: Context) {
                 Triple("${spec.tensor} NPU (CPU vision)", Backend.NPU(nativeLibraryDir = nativeLibDir), Backend.CPU(threadCount = 4)),
             )
         } else {
-            listOf(
-                Triple("CPU", Backend.CPU(threadCount = 4), Backend.CPU(threadCount = 4)),
-                Triple("GPU", Backend.GPU(), Backend.GPU()),
-            )
+            val cpu = Triple(PortableBackends.CPU, Backend.CPU(threadCount = 4), Backend.CPU(threadCount = 4))
+            val gpu = Triple(PortableBackends.GPU, Backend.GPU(), Backend.GPU())
+            val choice = portable.select(spec, open = { name ->
+                val (_, main, vision) = if (name == PortableBackends.GPU) gpu else cpu
+                openEngine(file, main, vision)
+            }, warm = { tryWarmTemplate(it, QA_SYSTEM_PROMPT, maxOut = 12) })
+            if (choice == PortableBackends.GPU) listOf(gpu, cpu) else listOf(cpu)
         }
     }
 

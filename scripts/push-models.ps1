@@ -11,7 +11,7 @@ $manifest = Get-Content -Raw (Join-Path $root 'app\src\main\resources\skydive-mo
 $adb = "$env:LOCALAPPDATA\Android\Sdk\platform-tools\adb.exe"
 if (-not (Test-Path $adb)) { $adb = (Get-Command adb -ErrorAction Stop).Source }
 $devices = & $adb devices
-if (@($devices -match '\tdevice$').Count -ne 1) { throw "Connect one Pixel and accept the USB debugging prompt." }
+if (@($devices -match '\tdevice$').Count -ne 1) { throw "Connect one Android device and accept the USB debugging prompt." }
 if (-not (& $adb shell pm path com.skydive.pixel)) { throw "Install Skydive first." }
 
 $chip = (& $adb shell getprop ro.soc.model | Out-String).Trim() -replace '^Google\s+', ''

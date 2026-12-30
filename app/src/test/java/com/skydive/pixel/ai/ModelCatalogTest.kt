@@ -18,11 +18,22 @@ class ModelCatalogTest {
             assertEquals(1, models.count { it.tensor != null })
             assertTrue(models.any { it.filename == "gemma-4-E2B-it.litertlm" })
         }
-        for (soc in listOf("", "unknown", "Tensor", "Tensor G2", "Tensor G3", "Tensor G4", "Tensor G7")) {
+        for (soc in listOf("", "unknown", "Tensor", "Tensor G2", "Tensor G3", "Tensor G4", "Tensor G7",
+            "SM8750", "SM8850", "Snapdragon 8 Elite", "Exynos 2400", "MT6991")) {
             val models = ModelCatalog.compatibleModels(soc)
             assertEquals("gemma-4-E2B-it.litertlm", models.first().filename)
             assertTrue(models.none { it.tensor != null })
         }
+    }
+
+    @Test
+    fun `portable acceleration requires a working GPU with a clear speed advantage`() {
+        assertEquals("GPU", PortableBackends.faster(2000L, 800L))
+        assertEquals("GPU", PortableBackends.faster(null, 800L))
+        assertEquals("CPU", PortableBackends.faster(900L, 2300L))
+        assertEquals("CPU", PortableBackends.faster(900L, 860L))
+        assertEquals("CPU", PortableBackends.faster(900L, null))
+        assertEquals("CPU", PortableBackends.faster(null, null))
     }
 
     @Test
