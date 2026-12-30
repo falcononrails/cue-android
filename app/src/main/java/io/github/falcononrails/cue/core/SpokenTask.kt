@@ -6,7 +6,9 @@ internal sealed class SpokenTask(val app: AppEntry?) {
     class Transport(val key: Key) : SpokenTask(null)
     class Play(app: AppEntry?, val query: String) : SpokenTask(app)
     class Search(app: AppEntry?, val query: String) : SpokenTask(app)
+    class Reveal(app: AppEntry?, val subject: String) : SpokenTask(app)
     class Accounts(app: AppEntry?, val index: Int?) : SpokenTask(app)
+    class BrowsePhotos(val open: AgentAction.TapNode?, val direction: ScrollDirection) : SpokenTask(null)
     class Trip(app: AppEntry?, val destination: String?) : SpokenTask(app)
     class Clarify(val message: String) : SpokenTask(null)
 
@@ -56,6 +58,7 @@ internal sealed class SpokenTask(val app: AppEntry?) {
 
             val norm = FastPathRouter.normalize(text)
             if (norm.startsWith("type ") || norm.startsWith("write ")) return null
+            if (app == null) Gallery.parse(norm) { initial }?.let { return it }
             if (followUp.matches(norm) && index(norm) != null && (AccountPicker.visible(initial) || inChooser(initial))) {
                 return Accounts(null, index(norm))
             }
@@ -95,6 +98,7 @@ internal sealed class SpokenTask(val app: AppEntry?) {
                 if (target != null && app == null) return Search(target, it.groupValues[2])
             }
             if (app == null && (search.matches(text) || play.matches(text) || hire.matches(text) || text.startsWith("show me ", true))) {
+                if (FastPathRouter.pointRequest(text)?.inSettings == true) return null
                 val suffix = trailingApp.findAll(text).lastOrNull()
                 if (suffix != null) {
                     val target = exact(text.substring(suffix.range.last + 1), apps)
@@ -123,8 +127,10 @@ internal sealed class SpokenTask(val app: AppEntry?) {
                     AppSearch.control(initial) == null) return null
                 return Search(app, query)
             }
-            if (app == null || first == null && FastPathRouter.pointRequest(raw)?.inSettings == true) return null
-            if (text.startsWith("show me ", true)) return Search(app, text.drop(8))
+            val point = FastPathRouter.pointRequest(text)
+            if (point?.showContent == true && (app != null || ContentTarget.resolve(point.subject, initial) != null)) {
+                return Reveal(app, point.subject)
+            }
             return null
         }
     }

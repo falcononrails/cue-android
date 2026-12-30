@@ -33,7 +33,7 @@ object AccessibilityTreeExtractor {
         val path = mutableListOf<Int>()
         var remaining = 1_000
 
-        fun walk(node: AccessibilityNodeInfo?, ancestorClickDepth: Int?, selected: Boolean, checkable: Boolean) {
+        fun walk(node: AccessibilityNodeInfo?, ancestorClickDepth: Int?, selected: Boolean, checkable: Boolean, parentExpands: Boolean) {
             if (node == null || collected.size >= MAX_NODES || path.size > 64 || --remaining < 0) return
             val pkg = node.packageName?.toString().orEmpty()
             if (pkg == ignoredPackage || node.isPassword) return
@@ -41,6 +41,9 @@ object AccessibilityTreeExtractor {
             val clickDepth = if (node.isClickable) path.size else ancestorClickDepth
             val isSelected = node.isSelected || (selected && !node.isClickable)
             val isCheckable = node.isCheckable || (checkable && !node.isClickable)
+            val expands = if (!node.isClickable) parentExpands else node.actionList.any {
+                it.id == AccessibilityNodeInfo.AccessibilityAction.ACTION_EXPAND.id
+            }
 
             if (node.isVisibleToUser) {
                 val rect = Rect()
@@ -97,6 +100,7 @@ object AccessibilityTreeExtractor {
                                     selected = isSelected,
                                     checkable = isCheckable,
                                     clickDepth = clickDepth,
+                                    expandable = expands,
                                 ),
                             )
                         }
@@ -114,13 +118,13 @@ object AccessibilityTreeExtractor {
                 }
                 if (child != null) {
                     path.add(i)
-                    walk(child, clickDepth, isSelected, isCheckable)
+                    walk(child, clickDepth, isSelected, isCheckable, expands)
                     path.removeAt(path.lastIndex)
                 }
             }
         }
 
-        walk(root, null, false, false)
+        walk(root, null, false, false, false)
 
         return UiSnapshot(
             packageName = activePkg,
@@ -141,7 +145,8 @@ object AccessibilityTreeExtractor {
     }
 
     private fun scrollsHorizontally(node: AccessibilityNodeInfo): Boolean {
-        if (node.className?.toString() == "android.widget.HorizontalScrollView") return true
+        val name = node.className?.toString()
+        if (name == "android.widget.HorizontalScrollView" || name?.endsWith(".ViewPager") == true) return true
         val collection = node.collectionInfo
         if (collection != null && collection.rowCount == 1 && collection.columnCount > 1) return true
         return node.actionList.any {

@@ -64,6 +64,16 @@ internal class ScreenTasks(
         val pkg = app?.packageName ?: initial.packageName
         if (SafetyGuard.isBlockedPackage(pkg)) return "Cue won't interact with a banking or payment app."
         if (pkg.isBlank()) return "I can't see the current app."
+        if (task is SpokenTask.BrowsePhotos) {
+            val viewer = if (task.open == null) initial else {
+                if (!act(task.open, initial, speech)) return "I couldn't open that photo."
+                await(pkg) { Gallery.pager(it) != null } ?: return "I couldn't find a photo viewer to scroll."
+            }
+            if (Gallery.pager(viewer) == null || !act(AgentAction.Scroll(task.direction), viewer, speech)) {
+                return "I couldn't scroll that photo viewer."
+            }
+            return if (task.direction == ScrollDirection.RIGHT) "Scrolled right" else "Scrolled left"
+        }
         if (task is SpokenTask.Play || task is SpokenTask.Search) {
             if (app != null && SafetyGuard.evaluate(AgentAction.LaunchApp(app.label, pkg), initial, speech)
                     .verdict != SafetyVerdict.ALLOW) return "I couldn't open that app."
@@ -93,6 +103,31 @@ internal class ScreenTasks(
         val launch = app != null && initial.packageName != pkg
         if (app != null && launch && !act(AgentAction.LaunchApp(app.label, pkg), initial, speech)) {
             return "I couldn't open " + app.label + "."
+        }
+        if (task is SpokenTask.Reveal) {
+            val subject = task.subject
+            val start = if (!launch) initial else await(pkg, initial.packageName) {
+                ContentTarget.resolve(subject, it) != null || AppSearch.control(it) != null
+            } ?: return "I couldn't find $subject."
+            val target = ContentTarget.resolve(subject, start)
+            if (target == null) {
+                if (app != null && AppSearch.control(start) != null) {
+                    return run(SpokenTask.Search(null, subject), speech, start)
+                }
+                return "I couldn't find $subject."
+            }
+            if (!act(target, start, speech)) return "I couldn't open $subject."
+            // A tab can reveal a strip of previews. Only follow a newly visible, matching photo.
+            if (ContentTarget.preview(subject, start) == null) {
+                val page = withTimeoutOrNull(1100L) {
+                    await(pkg) { it.windowId == start.windowId && ContentTarget.preview(subject, it) != null }
+                }
+                if (page != null) {
+                    val preview = ContentTarget.preview(subject, page)
+                    if (preview != null && act(preview, page, speech)) return "Opened " + preview.label
+                }
+            }
+            return "Opened $subject"
         }
         fun ready(s: UiSnapshot) = when (task) {
             is SpokenTask.Accounts -> dialog.matches(s) || AccountPicker.visible(s) || AccountPicker.opener(s) != null

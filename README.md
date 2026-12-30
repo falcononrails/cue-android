@@ -10,7 +10,7 @@ Ask "Where's screen timeout in Settings?" and Cue highlights the result. Say "Ta
 2. Turn on **Cue** in **Settings > Accessibility** so it can read and tap controls. If Android blocks the switch, see [Google's guide to restricted settings](https://support.google.com/android/answer/12623953).
 3. Tap the floating mic. Try "Find ramen on Google Maps". Say "stop" or tap **Stop** when you're done.
 
-"Show me the Menu tab" marks it. "Show me the menu" can open the tab or the first menu photo if you're already there. If you only want a pointer, say "Where's the menu?"
+"Show me the menu" opens the section and looks for the first menu photo. In a full-screen photo viewer, say "next", "previous" or "scroll". For a pointer, say "Where's the menu?" or "Show me the Menu tab".
 
 Ask "What's the weather like in Tokyo?" from a list of saved cities. Cue can scroll up to three pages to find the matching entry. Say "on this screen" to keep the page still.
 

@@ -1,5 +1,6 @@
 package io.github.falcononrails.cue.core
 
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -15,6 +16,46 @@ class ContentTargetTest {
         className = "android.widget.ImageView", boundsLeft = 42, boundsTop = 753, boundsRight = 336, boundsBottom = 1047)
     private val second = first.copy(id = 6, contentDescription = "Menu photo number 2", boundsLeft = 357, boundsRight = 651)
     private val screen = UiSnapshot("any.app", 1080, 2410, listOf(tab, photos, header, add, second, first))
+
+    @Test fun showingContentFollowsANewMatchingPreviewOnly() = runTest {
+        val overview = screen.copy(nodes = listOf(tab.copy(selected = false, clickable = true),
+            photos.copy(selected = true, clickable = false)))
+        for (page in listOf(screen, screen.copy(windowId = 99), screen.copy(packageName = "other"),
+            screen.copy(nodes = listOf(add, first.copy(contentDescription = "Other image"))))) {
+            val speech = "Show me the menu"
+            val task = SpokenTask.parse(speech, { overview }, { emptyList() }) as SpokenTask.Reveal
+            val actions = mutableListOf<Int>()
+            val runner = ScreenTasks({ page }) { action, _ -> actions.add((action as AgentAction.TapNode).nodeId) }
+            runner.run(task, speech, overview)
+            assertEquals(if (page == screen) listOf(1, 5) else listOf(1), actions)
+        }
+    }
+
+    @Test fun namedSectionsAndOrdinalPhotosAreContent() {
+        for (text in listOf("Show me the second menu picture", "Let me see the second menu image")) {
+            assertEquals(AgentAction.TapNode(6, second.displayLabel()), FastPathRouter.route(text, screen))
+        }
+        val details = UiNode(7, text = "Ingredients", clickable = true, expandable = true)
+        val comments = UiNode(8, text = "View all comments", clickable = true)
+        val page = screen.copy(nodes = listOf(details, comments))
+        assertEquals(AgentAction.TapNode(7, "Ingredients"), FastPathRouter.route("Show me the ingredients", page))
+        assertEquals(AgentAction.TapNode(8, "View all comments"), FastPathRouter.route("Show me comments", page))
+        assertEquals(AgentAction.HighlightNode(7, "Ingredients"), FastPathRouter.route("Where are the ingredients?", page))
+        assertEquals(AgentAction.HighlightNode(7, "Ingredients"), FastPathRouter.route("Show me the Ingredients button", page))
+    }
+
+    @Test fun visionCanSuggestOnlyAnExposedContentDestination() {
+        val ids = ContentTarget.choices("menu", screen)
+        assertTrue(5 in ids)
+        assertFalse(4 in ids)
+        fun parse(json: String, allowed: Set<Int> = ids) = ActionParser.forGoal(json, false, true, allowed)
+        assertEquals(AgentAction.TapNode(5), parse("""{"tap":5}"""))
+        assertTrue(parse("""{"tap":4}""") is AgentAction.HighlightNode)
+        assertTrue(parse("""{"tap":5}""", emptySet()) is AgentAction.HighlightNode)
+        assertTrue(parse("""{"action":"tap_xy","x":100,"y":500}""") is AgentAction.HighlightCoordinate)
+        assertTrue(parse("""{"action":"launch_app","app":"Music"}""") is AgentAction.Answer)
+        assertTrue(ContentTarget.choices("menu", screen.copy(packageName = "demo.launcher")).isEmpty())
+    }
 
     @Test fun selectedTabHasDistinctContentHeadingAndAddButton() {
         for (command in listOf("Show me the menu.", "Open menu", "Click the first menu picture",

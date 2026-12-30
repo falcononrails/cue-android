@@ -12,6 +12,7 @@ import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import io.github.falcononrails.cue.agent.AgentOrchestrator
 import io.github.falcononrails.cue.core.AgentAction
+import io.github.falcononrails.cue.core.Gallery
 import io.github.falcononrails.cue.core.AgentUiState
 import io.github.falcononrails.cue.core.NavigateTarget
 import io.github.falcononrails.cue.core.PointStyle
@@ -320,13 +321,13 @@ class CueAccessibilityService : AccessibilityService() {
         return false
     }
 
-    suspend fun executeScroll(action: AgentAction.Scroll): Boolean {
-        val screen = if (action.advanceList) captureUiSnapshot() else null
-        val list = screen?.moreResultsTarget()
+    suspend fun executeScroll(action: AgentAction.Scroll, viewer: UiSnapshot? = null): Boolean {
+        val screen = viewer ?: if (action.advanceList) captureUiSnapshot() else null
+        val list = if (viewer != null) Gallery.pager(viewer) ?: return false else screen?.moreResultsTarget()
         val (width, height) = screenSize()
         val w = list?.width() ?: width
         val h = list?.height() ?: height
-        val direction = if (list?.horizontalScroll == true) ScrollDirection.RIGHT else action.direction
+        val direction = if (action.advanceList && list?.horizontalScroll == true) ScrollDirection.RIGHT else action.direction
         val (x1, y1, x2, y2) = when (direction) {
             ScrollDirection.DOWN -> listOf(w * 0.5f, h * 0.75f, w * 0.5f, h * 0.25f)
             ScrollDirection.UP -> listOf(w * 0.5f, h * 0.28f, w * 0.5f, h * 0.78f)
@@ -339,9 +340,11 @@ class CueAccessibilityService : AccessibilityService() {
         val ey = y2 + (list?.boundsTop ?: 0)
         currentCoroutineContext().ensureActive()
         if (list != null) {
-            val live = AccessibilityTreeExtractor.findMatchingLiveNode(rootInActiveWindow, list, screen)
+            val live = AccessibilityTreeExtractor.findMatchingLiveNode(rootInActiveWindow, list, screen ?: return false)
                 ?: return false
-            if (live.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) {
+            val move = if (direction == ScrollDirection.LEFT || direction == ScrollDirection.UP)
+                AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD else AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+            if (live.performAction(move)) {
                 actionOverlay?.showSwipe(sx, sy, ex, ey)
                 return true
             }

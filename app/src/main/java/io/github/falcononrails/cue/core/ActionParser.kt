@@ -14,11 +14,17 @@ object ActionParser {
     private val codeFenceRegex = Regex("""```(?:json)?\s*(.*?)\s*```""", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
 
     /** A reply based on screen content can never dispatch an action for a question. */
-    fun forGoal(rawOutput: String, visualQa: Boolean, highlightOnly: Boolean): AgentAction {
+    fun forGoal(
+        rawOutput: String,
+        visualQa: Boolean,
+        highlightOnly: Boolean,
+        contentIds: Set<Int> = emptySet(),
+    ): AgentAction {
         val parsed = parse(rawOutput)
         if (parsed is AgentAction.Answer || parsed is AgentAction.Done || parsed is AgentAction.Blocked) return parsed
         if (visualQa) return AgentAction.Answer(rawOutput.replace(thoughtRegex, "").trim())
         if (!highlightOnly) return parsed
+        if (parsed is AgentAction.TapNode && parsed.nodeId in contentIds) return parsed
         return when (parsed) {
             is AgentAction.HighlightNode, is AgentAction.HighlightCoordinate -> parsed
             is AgentAction.TapNode -> AgentAction.HighlightNode(parsed.nodeId, parsed.label)

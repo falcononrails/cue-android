@@ -5,10 +5,16 @@ internal object ContentTarget {
     private val media = Regex("""\b(?:photo|image|picture|thumbnail|preview)s?\b""")
     private val numbered = Regex("""(?: (?:number |no )?\d+(?: of \d+)?)?$""")
     private val tab = Regex("""(?:^| )(?:tab|onglet)(?: \d+(?: of \d+)?)?$""")
+    private val reveal = Regex("""^(?:view|show|see|expand)(?: all)? (?:the )?""")
     private val unsafe = Regex("""^(?:add|edit|create|cancel|stop|close|remove|delete|send|share|save|confirm|accept|allow|enable|disable|install|ajouter|annuler|fermer)(?: |$)""")
 
     fun mediaKey(label: String): String =
         media.replace(FastPathRouter.normalize(label), "photo").replace(numbered, "")
+
+    private fun isPreview(label: String): Boolean {
+        val key = mediaKey(label)
+        return "photo" in key.split(' ') && !unsafe.containsMatchIn(key)
+    }
 
     // Sharing a noun with an action is not permission to perform that action.
     fun unrelatedAction(query: String, label: String): Boolean {
@@ -27,27 +33,54 @@ internal object ContentTarget {
         }
     }
 
-    fun resolve(subject: String, screen: UiSnapshot): AgentAction.TapNode? {
+    private fun candidates(subject: String, screen: UiSnapshot): List<UiNode> {
         val key = FastPathRouter.normalize(subject)
         if (key.isEmpty() || unsafe.containsMatchIn(key) || screen.packageName.isBlank() ||
             screen.packageName.contains("launcher", true) || screen.packageName.endsWith(".settings")
-        ) return null
-        val candidates = screen.nodes.filter {
-            it.clickable && it.enabled && !it.selected && !it.editable && !it.checkable && !it.checked &&
-                !it.scrollable && (it.packageName.isEmpty() || it.packageName == screen.packageName)
+        ) return emptyList()
+        return screen.nodes.filter { node ->
+            node.clickable && node.enabled && !node.selected && !node.editable && !node.checkable && !node.checked &&
+                !node.scrollable && (node.packageName.isEmpty() || node.packageName == screen.packageName) &&
+                !unsafe.containsMatchIn(FastPathRouter.normalize(node.displayLabel()))
         }
-        val destination = candidates.singleOrNull { node ->
+    }
+
+    private fun UiNode.isPhoto() = className.endsWith("ImageView") && isPreview(displayLabel())
+
+    /** Only numbered, read-only destinations can be chosen by the model for a content request. */
+    fun choices(subject: String, screen: UiSnapshot): Set<Int> =
+        candidates(subject, screen).filter { node ->
             val label = FastPathRouter.normalize(node.displayLabel())
-            (label == key || label.replace(tab, "").trim() == key) && node.isTab(screen)
+            label.isNotEmpty() && (node.isPhoto() || node.isTab(screen) || node.expandable || reveal.containsMatchIn(label)) &&
+                SafetyGuard.evaluate(AgentAction.TapNode(node.id), screen, subject).verdict == SafetyVerdict.ALLOW
+        }.mapTo(linkedSetOf()) { it.id }
+
+    fun preview(subject: String, screen: UiSnapshot): AgentAction.TapNode? {
+        val key = FastPathRouter.normalize(subject)
+        val requested = mediaKey(key)
+        val photos = candidates(subject, screen).filter { it.isPhoto() }
+        val words = requested.split(' ')
+        if ("photo" in words && words.any { it in FastPathRouter.ordinalMap }) {
+            return FastPathRouter.matchOrdinalNode(subject, screen.copy(nodes = photos))
         }
-        // Already on the requested page? Prefer its named previews to a heading or "Add …".
-        val requestedMedia = mediaKey(key)
-        val node = destination ?: candidates.filter { node ->
-            if (!node.className.endsWith("ImageView")) return@filter false
-            val label = mediaKey(node.displayLabel())
-            label == "$key photo" || label == "photo of $key" || (label == requestedMedia && "photo" in label)
+        val node = photos.filter {
+            val label = mediaKey(it.displayLabel())
+            label == "$key photo" || label == "photo of $key" || label == requested
         }.minWithOrNull(compareBy({ it.boundsTop }, { it.boundsLeft })) ?: return null
-        val action = AgentAction.TapNode(node.id, node.displayLabel())
+        return AgentAction.TapNode(node.id, node.displayLabel())
+    }
+
+    fun resolve(subject: String, screen: UiSnapshot): AgentAction.TapNode? {
+        val key = FastPathRouter.normalize(subject)
+        val matches = candidates(subject, screen).filter { node ->
+            val label = FastPathRouter.normalize(node.displayLabel())
+            (node.isTab(screen) && (label == key || label.replace(tab, "").trim() == key)) ||
+                (node.expandable && label == key) ||
+                (reveal.containsMatchIn(label) && label.replace(reveal, "") == key)
+        }.distinctBy { it.actionKey() }
+        if (matches.size > 1) return null
+        val action = matches.singleOrNull()?.let { AgentAction.TapNode(it.id, it.displayLabel()) }
+            ?: preview(subject, screen) ?: return null
         return action.takeIf { SafetyGuard.evaluate(it, screen, subject).verdict == SafetyVerdict.ALLOW }
     }
 }

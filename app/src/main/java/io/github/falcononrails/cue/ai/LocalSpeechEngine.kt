@@ -181,7 +181,7 @@ class LocalSpeechEngine(private val context: Context) {
             val window = 512
             val shorts = ShortArray(window)
             val frame = FloatArray(window)
-            // Silero buffers its own samples. Only the energy fallback needs a rolling history.
+            val edges = if (vad != null) SpeechContext(sampleRate) else null
             val history = if (vad == null) ArrayDeque<FloatArray>(160) else null
             var speechStarted = false
             var silenceFrames = 0
@@ -196,6 +196,7 @@ class LocalSpeechEngine(private val context: Context) {
                 for (i in shorts.indices) frame[i] = shorts[i] / 32768f
 
                 val speaking = if (vad != null) {
+                    edges?.append(frame)
                     vad.acceptWaveform(frame)
                     if (!vad.empty()) break
                     vad.isSpeechDetected()
@@ -223,7 +224,11 @@ class LocalSpeechEngine(private val context: Context) {
             currentCoroutineContext().ensureActive()
             val samples = if (vad != null) {
                 if (vad.empty()) vad.flush()
-                if (vad.empty()) null else vad.front().samples.also { vad.pop() }
+                if (vad.empty()) null else {
+                    val segment = vad.front()
+                    vad.pop()
+                    checkNotNull(edges).includeEdges(segment.start, segment.samples)
+                }
             } else if (speechStarted && history != null) {
                 FloatArray(history.size * window).also { all ->
                     history.forEachIndexed { index, chunk -> chunk.copyInto(all, index * window) }

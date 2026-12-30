@@ -35,7 +35,7 @@ object FastPathRouter {
         RegexOption.IGNORE_CASE,
     )
     private val moreRequest = Regex("""^(?:show (?:me )?more|(?:scroll|swipe)(?: down)?(?: and)? (?:show (?:me )?|for |to see )?more|montre[- ]moi (?:la suite|plus))(?: |$)""")
-    private val scrollRequest = Regex("""^(scroll|swipe)(?: (up|down|left|right))?(?: please| a bit| a little)?$""")
+    private val scrollRequest = Regex("""^(scroll|swipe)(?: (?:to the )?(up|down|left|right|horizontally|sideways))?(?: again| once more| a bit| a little)?(?: please)?$""")
     private val correction = Regex(
         """^(?:(?:no|sorry)[, .!]+(?:\w+[.!] +)?)?i meant[ ,]+(?=(?:tap|click|open|show|highlight|circle) )""",
         RegexOption.IGNORE_CASE,
@@ -355,7 +355,7 @@ object FastPathRouter {
         else -> null
     }
 
-    private fun matchScroll(norm: String): AgentAction.Scroll? = when {
+    internal fun matchScroll(norm: String): AgentAction.Scroll? = when {
         moreRequest.containsMatchIn(norm) -> AgentAction.Scroll(ScrollDirection.DOWN, advanceList = !norm.startsWith("scroll down"))
         norm in setOf("page down", "down", "descends", "defiler vers le bas") ->
             AgentAction.Scroll(ScrollDirection.DOWN)
@@ -367,6 +367,7 @@ object FastPathRouter {
             AgentAction.Scroll(ScrollDirection.LEFT)
         else -> scrollRequest.matchEntire(norm)?.let {
             val direction = when (it.groupValues[2]) {
+                "horizontally", "sideways" -> ScrollDirection.RIGHT
                 "left" -> if (it.groupValues[1] == "swipe") ScrollDirection.RIGHT else ScrollDirection.LEFT
                 "right" -> if (it.groupValues[1] == "swipe") ScrollDirection.LEFT else ScrollDirection.RIGHT
                 "up" -> if (it.groupValues[1] == "swipe") ScrollDirection.DOWN else ScrollDirection.UP
@@ -417,7 +418,7 @@ object FastPathRouter {
         "le", "la", "les", "un", "une", "resultat", "option", "bouton",
     )
 
-    private fun matchOrdinalNode(target: String, snapshot: UiSnapshot): AgentAction? {
+    internal fun matchOrdinalNode(target: String, snapshot: UiSnapshot): AgentAction.TapNode? {
         val norm = ContentTarget.mediaKey(target)
         val tokens = norm.split(' ').filter { it.isNotBlank() }
         val ordIndex = tokens.firstNotNullOfOrNull { ordinalMap[it] } ?: return null

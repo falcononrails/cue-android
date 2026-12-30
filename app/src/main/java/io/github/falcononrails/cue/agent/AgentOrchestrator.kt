@@ -20,6 +20,7 @@ import io.github.falcononrails.cue.core.AgentAction
 import io.github.falcononrails.cue.core.AgentStatus
 import io.github.falcononrails.cue.core.AgentUiState
 import io.github.falcononrails.cue.core.AppSearch
+import io.github.falcononrails.cue.core.ContentTarget
 import io.github.falcononrails.cue.core.ExecutionRoute
 import io.github.falcononrails.cue.core.ExecutionStep
 import io.github.falcononrails.cue.core.FastPathRouter
@@ -324,6 +325,7 @@ class AgentOrchestrator private constructor(private val context: Context) {
                     when (action) {
                         is AgentAction.LaunchApp -> appIndex.launch(action.packageName, service)
                         is AgentAction.TapNode -> service.executeTapNode(action.nodeId, current)
+                        is AgentAction.Scroll -> service.executeScroll(action, current)
                         is AgentAction.HighlightCoordinate -> service.showHighlightNormalized(action.normX, action.normY)
                         is AgentAction.TypeText -> service.executeTypeText(action.text, action.nodeId, current, action.submit)
                         else -> false
@@ -368,7 +370,9 @@ class AgentOrchestrator private constructor(private val context: Context) {
                 when (location) {
                     is Location.Found -> {
                         captured = location.screen
-                        routed = AgentAction.HighlightNode(location.node.id, location.node.displayLabel())
+                        val content = if (request.showContent && location.screen.packageName == initial.packageName)
+                            ContentTarget.resolve(request.subject, location.screen) else null
+                        routed = content ?: AgentAction.HighlightNode(location.node.id, location.node.displayLabel())
                     }
                     is Location.CheckImage -> {
                         captured = location.screen
@@ -462,12 +466,11 @@ class AgentOrchestrator private constructor(private val context: Context) {
             return
         }
 
-        val target = FastPathRouter.highlightTarget(goal)
-        val highlightOnly = target != null
-        val visualQa = !highlightOnly && FastPathRouter.isVisualQuestionCommand(goal)
-        val multiStep = !visualQa && !highlightOnly && FastPathRouter.isMultiStepGoal(goal)
+        val point = FastPathRouter.pointRequest(goal)
+        val visualQa = point == null && FastPathRouter.isVisualQuestionCommand(goal)
+        val multiStep = !visualQa && point == null && FastPathRouter.isMultiStepGoal(goal)
         var firstScreen = initialScreen ?: service.captureUiSnapshot()
-        var canSearch = !highlightOnly && !multiStep && !ListQuestion.visibleOnly(goal)
+        var canSearch = point == null && !multiStep && !ListQuestion.visibleOnly(goal)
         if (visualQa && ListQuestion.eligible(goal, firstScreen)) {
             _uiState.update { it.copy(status = AgentStatus.THINKING, statusMessage = "Checking the list…") }
             val direct = ListQuestion.namedSubject(goal)
@@ -521,7 +524,7 @@ class AgentOrchestrator private constructor(private val context: Context) {
         if (canSearch && (visualQa || FastPathRouter.isUnresolvedPhrase(goal)) &&
             tryAppSearch(goal, firstScreen, service, vlmSpec, overallStartMs, sttLatencyMs)
         ) return
-        if (!visualQa && !highlightOnly && FastPathRouter.isUnresolvedPhrase(goal)) {
+        if (!visualQa && point == null && FastPathRouter.isUnresolvedPhrase(goal)) {
             showAnswer(goal, "I didn't catch that. What should I open or look for?", "Cue",
                 SystemClock.elapsedRealtime() - overallStartMs, sttLatencyMs)
             return
@@ -564,9 +567,16 @@ class AgentOrchestrator private constructor(private val context: Context) {
             }
 
             val uiSummary = if (visualQa) "" else snapshot.toCompactPromptString(maxNodes = 35)
+            val contentIds = if (point?.showContent == true) ContentTarget.choices(point.subject, snapshot) else emptySet()
+            val instruction = when {
+                point == null -> goal
+                contentIds.isNotEmpty() -> "$goal. To reveal requested content, tap its matching tab, preview or section " +
+                    "using only these IDs: $contentIds. To indicate a control, circle it. If unsure, point or answer."
+                else -> "Circle the visible ${point.target}. If absent, answer that it isn't visible."
+            }
             val result = visionEngine.analyzeScreenAndDecide(
                 spec = vlmSpec,
-                goal = if (target != null) "Circle the visible $target. If absent, answer that it isn't visible. Never open or tap it." else goal,
+                goal = instruction,
                 screenshotJpeg = jpegBytes,
                 uiTreeSummary = uiSummary,
                 stepHistory = stepHistory,
@@ -585,7 +595,7 @@ class AgentOrchestrator private constructor(private val context: Context) {
             val visionRes = result.getOrThrow()
             _uiState.update { it.copy(activeBackendLabel = visionRes.backendLabel) }
 
-            val parsed = ActionParser.forGoal(visionRes.rawText, visualQa, highlightOnly)
+            val parsed = ActionParser.forGoal(visionRes.rawText, visualQa, point != null, contentIds)
             val action = when (parsed) {
                 is AgentAction.TapNode -> parsed.copy(label = snapshot.findNodeById(parsed.nodeId)?.displayLabel().orEmpty())
                 is AgentAction.HighlightNode -> parsed.copy(label = snapshot.findNodeById(parsed.nodeId)?.displayLabel().orEmpty())

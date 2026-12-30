@@ -24,6 +24,7 @@ data class UiNode(
     // Multiple text nodes in a card can share the same clickable ancestor.
     val clickDepth: Int? = null,
     val searchPlaceholder: Boolean = false,
+    val expandable: Boolean = false,
 ) {
     internal fun actionKey(): List<Int> = clickDepth?.let { path.take(it) } ?: listOf(-1, id)
 

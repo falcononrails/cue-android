@@ -55,7 +55,7 @@ internal data class PointRequest(
             """^(?:(?:tell|show) me where(?: is| are)?|where(?: on (?:the |this |my )?screen (?:is|are)|['’]s|s| (?:is|are)| (?:can|do|would) I| to| in (?:the )?settings (?:is|are))|how (?:can|do) I find) +""" +
                 """(?:(?:I (?:can )?|to )?(?:go to )?(?:find|access|change|adjust|enable|disable|turn (?:on|off)|switch (?:on|off)|set up) +)?""",
         )
-        private val show = pattern("""^(?:show(?: me)?|montre[- ]moi) +""")
+        private val show = pattern("""^(?:show(?: me)?|let me see|montre[- ]moi) +""")
         private val where = pattern("""^(?:où est|ou est|où se trouve|ou se trouve) +""")
         private val draw = pattern(
             """^(?:(?:draw a )?circle(?: around)?|highlight|underline|point (?:at|to|out)|entoure|surligne) +""",
@@ -87,7 +87,8 @@ internal data class PointRequest(
                 prefix.value.contains("circle", true) || prefix.value.startsWith("entoure", true) -> PointStyle.CIRCLE
                 else -> PointStyle.AUTO
             }
-            val content = show.matches(prefix.value) && !settings && !onScreen && !uiSuffix.containsMatchIn(name)
+            val content = show.matches(prefix.value) && !settings && !onScreen && !uiSuffix.containsMatchIn(name) &&
+                !name.startsWith("where ", true) && !name.startsWith("how ", true)
             return PointRequest(joinLetters(name), settings, onScreen || draw.containsMatchIn(core), style, content)
         }
     }
